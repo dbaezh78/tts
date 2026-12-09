@@ -13,6 +13,19 @@ import {
   getDoc
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
+import {
+  PIPER_MODELS,
+  resolvePiperVoiceSpec,
+  synthesizeInBrowser,
+  synthesizeDialogueInBrowser,
+  speakInstantBrowserVoice,
+  prefetchModel,
+  getCachedModelIds,
+  saveAudioBlobToDB,
+  getAudioBlobFromDB,
+  audioBufferToWavBlob
+} from "./browser_tts_engine.js";
+
 // ============================================================================
 // 1. FIREBASE INITIALIZATION (dbaeztts / project-526674425669)
 // ============================================================================
@@ -39,27 +52,73 @@ try {
 }
 
 // ============================================================================
-// 2. APPLICATION STATE
+// 2. APPLICATION STATE & LOCALSTORAGE PERSISTENCE (100% AUTONOMOUS)
 // ============================================================================
+const STORAGE_KEY = "noiz_studio_userdata_v2";
+
+function loadLocalUserData() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch (_) {}
+  return {
+    favorites: [
+      "noiz-c0750aac",
+      "noiz-b0a1531a",
+      "noiz-217fe9eb",
+      "noiz-212d0ec6",
+      "noiz-5449d91f",
+      "noiz-95a123f0"
+    ],
+    customVoices: [],
+    history: [],
+    noizApiKey: ""
+  };
+}
+
+function saveLocalUserData() {
+  try {
+    const payload = {
+      favorites: Array.from(state.favorites),
+      customVoices: state.customVoices,
+      history: state.history.slice(0, 40).map(h => ({
+        id: h.id,
+        text: h.text,
+        voiceId: h.voiceId,
+        voiceName: h.voiceName,
+        filename: h.filename,
+        usedEngine: h.usedEngine,
+        sizeKB: h.sizeKB,
+        createdAt: h.createdAt,
+        hasBlobInDB: Boolean(h.hasBlobInDB)
+      })),
+      noizApiKey: state.noizApiKey || ""
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+  } catch (e) {
+    console.warn("localStorage save warning:", e.message);
+  }
+}
+
 const state = {
   voices: [],
-  downloadableModels: [],
+  cachedModelIds: new Set(),
+  modelDownloadProgress: {},
   favorites: new Set(),
   customVoices: [],
   history: [],
-  paths: {},
+  blobUrlMap: new Map(), // id -> ObjectURL
+  noizApiKey: "",
   selectedVoice: null,
   activeModelId: "v3",
   activeEmotionJson: "",
   activeEmotionPitchMod: 0,
   activeEmotionRateMod: 0,
-  outputFormat: "mp3",
-  hasNoizApiKey: false,
+  outputFormat: "wav",
   activeModalTab: "explore",
-  targetDialogueBlockIndex: null, // null = main block, >= 0 = dialogue block index
+  targetDialogueBlockIndex: null,
   dialogueBlocks: [],
   quickAgeCursor: {},
-  liveExploreSkip: 20,
   filters: {
     search: "",
     language: "es",
@@ -73,26 +132,8 @@ const state = {
 };
 
 // ============================================================================
-// 3. SMART IIS / LOCAL API FETCH & HELPERS
+// 3. UI HELPERS & PROGRESS BAR
 // ============================================================================
-const API_BASE = window.location.port === "3000" ? "" : "http://localhost:3000";
-
-async function apiFetch(endpoint, options = {}) {
-  try {
-    const res = await fetch(`${API_BASE}${endpoint}`, options);
-    const contentType = res.headers.get("content-type") || "";
-    if (contentType.includes("application/json")) {
-      return res;
-    }
-    throw new Error("Non-JSON response");
-  } catch (err) {
-    if (API_BASE !== "") {
-      return fetch(endpoint, options);
-    }
-    throw err;
-  }
-}
-
 function showToast(message) {
   const container = document.getElementById("toastContainer");
   if (!container) return;
@@ -103,6 +144,19 @@ function showToast(message) {
   setTimeout(() => {
     el.remove();
   }, 4200);
+}
+
+function setEngineProgress(visible, title = "", percent = 0) {
+  const card = document.getElementById("engineProgressCard");
+  if (!card) return;
+  if (!visible) {
+    card.classList.add("hidden");
+    return;
+  }
+  card.classList.remove("hidden");
+  document.getElementById("engineProgressTitle").textContent = title;
+  document.getElementById("engineProgressPct").textContent = `${percent}%`;
+  document.getElementById("engineProgressFill").style.width = `${percent}%`;
 }
 
 function parseHz(pitchStr) {
@@ -117,10 +171,21 @@ function parsePct(rateStr) {
   return m ? parseInt(m[1], 10) : 0;
 }
 
+function triggerBlobDownload(blobOrUrl, filename) {
+  const url = blobOrUrl instanceof Blob ? URL.createObjectURL(blobOrUrl) : blobOrUrl;
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
 // ============================================================================
 // 4. FIREBASE AUTH & FIRESTORE SYNC
 // ============================================================================
 async function syncToFirestore() {
+  saveLocalUserData();
   if (!currentUser || !db) return;
   try {
     await setDoc(
@@ -157,6 +222,7 @@ async function loadFromFirestore(uid) {
           }
         });
       }
+      saveLocalUserData();
       renderVoiceModal();
     }
   } catch (e) {
@@ -195,58 +261,39 @@ function setupFirebaseAuth() {
       await syncToFirestore();
     } catch (err) {
       console.error("Google Auth error:", err);
-      showToast("Recuerda autorizar tu dominio en Firebase Console > Authentication > Settings. (Modo Local activo)");
+      showToast("Recuerda autorizar tts.laantillana.com en Firebase Console > Authentication > Settings > Dominios autorizados.");
     }
   });
 
   btnLogout.addEventListener("click", async () => {
     await signOut(auth);
-    showToast("Sesión cerrada. Tus datos siguen guardados en local.");
+    showToast("Sesión cerrada. Tus datos siguen guardados en tu navegador.");
   });
 }
 
 // ============================================================================
-// 5. LOAD CATALOG FROM LOCAL BACKEND OR STATIC CATALOG.JSON
+// 5. LOAD STATIC CATALOG.JSON DIRECTLY FROM IIS (ZERO BACKEND REQUIRED)
 // ============================================================================
 async function initCatalog() {
   try {
-    let data = null;
-    try {
-      const res = await apiFetch("/api/catalog");
-      data = await res.json();
-    } catch (_) {
-      const staticRes = await fetch("/catalog.json");
-      data = await staticRes.json();
-      try {
-        const udRes = await fetch("/data/userdata.json");
-        if (udRes.ok) data.userData = await udRes.json();
-      } catch (_) {}
-    }
+    const res = await fetch("./catalog.json");
+    if (!res.ok) throw new Error(`HTTP ${res.status} al cargar catalog.json`);
+    const data = await res.json();
 
-    state.voices = data.voices || [];
-    state.downloadableModels = data.downloadableModels || [];
-    state.paths = data.paths || {
-      audioDownloads: "C:\\db\\Github\\tts\\descargas_audio",
-      voicePacks: "C:\\db\\Github\\tts\\voces_descargadas",
-      onnxModels: "C:\\db\\Github\\tts\\modelos_onnx"
-    };
+    const localUD = loadLocalUserData();
+    state.favorites = new Set(localUD.favorites || []);
+    state.customVoices = localUD.customVoices || [];
+    state.history = localUD.history || [];
+    state.noizApiKey = localUD.noizApiKey || "";
+    updateApiKeyBadge();
 
-    if (data.userData) {
-      state.favorites = new Set(data.userData.favorites || []);
-      state.customVoices = data.userData.customVoices || [];
-      state.history = data.userData.history || [];
-      state.hasNoizApiKey = Boolean(data.userData.hasNoizApiKey);
-      updateApiKeyBadge();
-    }
-
+    state.voices = [...state.customVoices, ...(data.voices || [])];
     document.getElementById("navTotalVoicesCount").textContent = state.voices.length;
-    if (state.paths.audioDownloads) {
-      document.getElementById("pathAudioDir").textContent = state.paths.audioDownloads;
-      document.getElementById("pathVoicesDir").textContent = state.paths.voicePacks;
-      document.getElementById("pathModelsDir").textContent = state.paths.onnxModels;
-    }
 
-    // Select default voice ("Coco" c0750aac, matching user's preferred voice)
+    // Check which Piper ONNX models are already cached offline in browser
+    await refreshCachedModelsStatus();
+
+    // Select default voice ("Coco" c0750aac)
     const defaultVoice =
       state.voices.find(v => v.noizVoiceId === "c0750aac") ||
       state.voices.find(v => v.noizVoiceId === "b0a1531a") ||
@@ -256,21 +303,38 @@ async function initCatalog() {
       selectActiveVoice(defaultVoice, false);
     }
 
+    // Pre-warm speechSynthesis voices list in browser
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.getVoices();
+    }
+
     populateDesignerBaseVoices();
     renderVoiceModal();
     renderHistory();
     renderDownloadableModels();
   } catch (err) {
-    console.error("Failed to load catalog:", err);
-    showToast("Error cargando el catálogo local de voces.");
+    console.error("Failed to load catalog.json:", err);
+    showToast("Error cargando catalog.json: " + err.message);
+  }
+}
+
+async function refreshCachedModelsStatus() {
+  const cached = await getCachedModelIds();
+  state.cachedModelIds = new Set(cached);
+  const summaryEl = document.getElementById("cachedModelsSummary");
+  if (summaryEl) {
+    summaryEl.textContent =
+      cached.length > 0
+        ? `${cached.length} modelos guardados offline (${cached.join(", ")})`
+        : "Ninguno precargado aún (se descargan automáticamente la primera vez que pulses Speak It).";
   }
 }
 
 function updateApiKeyBadge() {
   const badge = document.getElementById("apiKeyStatusBadge");
   if (!badge) return;
-  if (state.hasNoizApiKey) {
-    badge.textContent = "Conectada ✓";
+  if (state.noizApiKey) {
+    badge.textContent = "Guardada ✓";
     badge.style.background = "rgba(34, 197, 94, 0.2)";
     badge.style.color = "#86efac";
   } else {
@@ -294,6 +358,8 @@ function selectActiveVoice(voice, closeAfter = true) {
   }
 
   state.selectedVoice = voice;
+  const spec = resolvePiperVoiceSpec(voice);
+  const piperMeta = PIPER_MODELS[spec.modelId];
 
   document.getElementById("currentVoiceAvatar").src = voice.avatar;
   document.getElementById("currentVoiceName").textContent = voice.name;
@@ -307,7 +373,7 @@ function selectActiveVoice(voice, closeAfter = true) {
   document.getElementById("inspectorVoiceTags").textContent = `${voice.age} · ${voice.gender} · ${(voice.styles || []).join(", ")}`;
 
   document.getElementById("activeSpeakerEngineLabel").textContent =
-    `⚡ Locutor Asignado: ${voice.shortName} (${voice.noizVoiceId ? "Noiz ID: " + voice.noizVoiceId : "Directo"})`;
+    `🧠 Motor Autónomo: ${piperMeta ? piperMeta.name : spec.modelId}${spec.speakerId ? " (F)" : ""}`;
 
   const hz = parseHz(voice.pitch);
   const pct = parsePct(voice.rate);
@@ -377,7 +443,6 @@ function renderVoiceModal() {
   document.getElementById("myVoicesCountBadge").textContent = myCount;
   document.getElementById("favVoicesCountBadge").textContent = state.favorites.size;
 
-  // Featured Section (Coco + 4 Featured Stars: Bienvenida Isabela, Pasión Inma, Energía Mateo, Sebastián)
   const featuredSection = document.getElementById("featuredSection");
   const featuredRow = document.getElementById("featuredCardsRow");
   const featuredVoices = state.voices.filter(v => v.category === "featured").slice(0, 5);
@@ -391,7 +456,7 @@ function renderVoiceModal() {
         <img src="${v.featuredImage || v.avatar}" alt="${v.name}" loading="lazy" onerror="this.src='https://noiz.ai/resource/img/tts/voice_clone_poster_1.jpg'" />
         <div class="noiz-featured-overlay">
           <button class="featured-use-btn" data-action="use" data-voice-id="${v.id}">Usar voz</button>
-          <button class="featured-play-btn" data-action="preview" data-voice-id="${v.id}" title="Escuchar audio original de Noiz.ai">
+          <button class="featured-play-btn" data-action="preview" data-voice-id="${v.id}" title="Escuchar muestra">
             ${state.currentlyPlayingVoiceId === v.id ? "⏹" : "▶"}
           </button>
           <div class="featured-title">${v.displayNameClean || v.name}</div>
@@ -408,7 +473,6 @@ function renderVoiceModal() {
     featuredSection.classList.add("hidden");
   }
 
-  // Main Filtered Grid
   const filtered = getFilteredVoices();
   document.getElementById("filteredVoicesCount").textContent = filtered.length;
 
@@ -416,14 +480,13 @@ function renderVoiceModal() {
   if (filtered.length === 0) {
     gridContainer.innerHTML = `
       <div style="grid-column: 1 / -1; text-align: center; padding: 36px; color: #9ea3b5;">
-        No se encontraron voces en caché local con ese filtro. Pulsa el botón <strong>"🌐 Buscar en Noiz.ai Live"</strong> arriba para buscar entre las 15,612 voces en el servidor de Noiz.ai.
+        No se encontraron voces con esos filtros. Pulsa "⚙️ Filtrar" para restablecer la búsqueda.
       </div>
     `;
   } else {
     gridContainer.innerHTML = filtered.slice(0, 120).map(v => renderVoiceCardHTML(v)).join("");
   }
 
-  // Recent Section ("Recién añadidas")
   const recentSection = document.getElementById("recentSection");
   const recentGrid = document.getElementById("recentVoicesGrid");
   const recentVoices = state.voices.filter(v => v.category === "recent");
@@ -444,14 +507,14 @@ function renderVoiceCardHTML(v) {
   return `
     <div class="noiz-voice-card" data-voice-id="${v.id}">
       <div class="voice-card-left">
-        <div class="voice-avatar-box ${isPlaying ? "playing" : ""}" data-action="preview" data-voice-id="${v.id}" title="${hasRealAudio ? "Escuchar grabación original real de Noiz.ai" : "Escuchar muestra neuronal"}">
+        <div class="voice-avatar-box ${isPlaying ? "playing" : ""}" data-action="preview" data-voice-id="${v.id}" title="Escuchar muestra de voz">
           <img src="${v.avatar}" alt="${v.name}" loading="lazy" onerror="this.src='https://noiz.ai/resource/img/tts/voice_clone_poster_2.jpg'" />
           <div class="voice-play-overlay">${isPlaying ? "⏹" : "▶"}</div>
         </div>
         <div class="voice-meta">
           <div class="voice-name" title="${v.name}">${v.name}</div>
           <div class="voice-badges-row">
-            ${hasRealAudio ? `<span class="voice-mini-tag real-noiz" title="Grabación real original de Noiz.ai">✓ Noiz Real</span>` : `<span class="voice-mini-tag">${v.flag || "🇪🇸"} ES</span>`}
+            ${hasRealAudio ? `<span class="voice-mini-tag real-noiz">✓ Noiz</span>` : `<span class="voice-mini-tag">${v.flag || "🇪🇸"} ES</span>`}
             <span class="voice-mini-tag age-${v.age}">${v.age}</span>
             <span class="voice-mini-tag">${v.gender === "Femenino" ? "♀ Fem" : "♂ Masc"}</span>
           </div>
@@ -465,20 +528,21 @@ function renderVoiceCardHTML(v) {
       </div>
       <div class="voice-card-actions">
         <button class="btn-usar-voice" data-action="use" data-voice-id="${v.id}">Usar</button>
-        <button class="btn-dl-voice-icon" data-action="download-voice" data-voice-id="${v.id}" title="Descargar audio original de esta voz en mi PC">⬇</button>
+        <button class="btn-dl-voice-icon" data-action="download-voice" data-voice-id="${v.id}" title="Descargar muestra de esta voz en tu PC">⬇</button>
       </div>
     </div>
   `;
 }
 
 // ============================================================================
-// 8. PLAY REAL NOIZ AI SAMPLE AUDIO & SYNTHESIS ACTIONS
+// 8. PREVIEW & 100% INDEPENDENT SYNTHESIS (BROWSER PIPER ONNX + INSTANT SPEECH)
 // ============================================================================
 async function previewVoice(voice, forceSynthesize = false) {
   if (!voice) return;
 
   if (state.currentlyPlayingVoiceId === voice.id) {
     state.previewAudio.pause();
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     state.currentlyPlayingVoiceId = null;
     renderVoiceModal();
     return;
@@ -487,65 +551,95 @@ async function previewVoice(voice, forceSynthesize = false) {
   state.currentlyPlayingVoiceId = voice.id;
   renderVoiceModal();
 
-  // 1. Play REAL original Noiz AI recording if available and not forcing synthesis!
-  const realUrl = voice.realAudioUrl || voice.fallbackAudioUrl;
-  if (!forceSynthesize && realUrl) {
-    showToast(`🔊 Reproduciendo voz original Noiz.ai: "${voice.name}" (${voice.age})`);
-    state.previewAudio.src = realUrl;
-    state.previewAudio.onended = () => {
-      state.currentlyPlayingVoiceId = null;
-      renderVoiceModal();
-    };
-    state.previewAudio.onerror = async () => {
-      if (voice.fallbackAudioUrl && state.previewAudio.src !== voice.fallbackAudioUrl) {
-        state.previewAudio.src = voice.fallbackAudioUrl;
-        state.previewAudio.play().catch(() => previewVoice(voice, true));
-      } else {
-        previewVoice(voice, true);
-      }
-    };
-    try {
-      await state.previewAudio.play();
-      return;
-    } catch (_) {
-      // Fallback to synthesis if direct audio blocked
+  // 1. Try playing local / original sample MP3/WAV if not forcing fresh synthesis
+  const candidateUrls = [voice.realAudioUrl, voice.fallbackAudioUrl].filter(Boolean);
+  if (!forceSynthesize && candidateUrls.length > 0) {
+    showToast(`🔊 Reproduciendo muestra de "${voice.name}"...`);
+    let played = false;
+    for (const url of candidateUrls) {
+      try {
+        await playAudioUrlOnce(url);
+        played = true;
+        break;
+      } catch (_) {}
     }
+    if (played) return;
   }
 
-  // 2. Synthesize preview with unique speaker + pitch/rate prosody
-  showToast(`Sintetizando muestra de "${voice.name}" (${voice.shortName})...`);
-  try {
-    const res = await apiFetch("/api/tts/synthesize", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        text: voice.sampleText || `Hola, soy ${voice.name}, una voz ${voice.age.toLowerCase()} lista para tus proyectos.`,
-        voiceId: voice.id,
-        noizVoiceId: voice.noizVoiceId,
-        voiceName: voice.name,
-        shortName: voice.shortName,
-        pitch: voice.pitch || "+0Hz",
-        rate: voice.rate || "+0%",
-        dspProfile: voice.dspProfile || "natural",
-        isPreview: true
-      })
-    });
-    const data = await res.json();
-    if (!res.ok || !data.audioUrl) {
-      throw new Error(data.error || "Error al generar vista previa");
-    }
+  // 2. If forcing synthesis (e.g. "▶ Probar Síntesis" or designer test) -> use our 100% Autonomous Browser Piper Neural Engine!
+  const sampleText =
+    voice.sampleText ||
+    `Hola, soy ${voice.displayNameClean || voice.name}, una voz ${voice.age.toLowerCase()} lista para tus proyectos.`;
 
-    state.previewAudio.src = data.audioUrl;
+  const engineMode = document.getElementById("engineModeSelect")?.value || "browser-onnx";
+
+  if (engineMode === "browser-instant" || (!forceSynthesize && !state.cachedModelIds.has(resolvePiperVoiceSpec(voice).modelId))) {
+    // Instant zero-wait preview when browsing modal cards whose remote URL expired
+    try {
+      const info = speakInstantBrowserVoice({
+        text: sampleText,
+        voice,
+        pitchHz: parseHz(voice.pitch),
+        ratePct: parsePct(voice.rate)
+      });
+      showToast(`🗣️ Vista previa instantánea (${info.voiceUsed}) · Pulsa "Speak It" para generar audio neuronal WAV.`);
+    } catch (e) {
+      showToast("Pulsa 'Usar' y luego 'Speak It' para generar el audio neuronal.");
+    }
+    state.currentlyPlayingVoiceId = null;
+    renderVoiceModal();
+    return;
+  }
+
+  // Synthesize via Browser Piper ONNX
+  try {
+    const spec = resolvePiperVoiceSpec(voice);
+    const meta = PIPER_MODELS[spec.modelId];
+    const result = await synthesizeInBrowser({
+      text: sampleText,
+      voice,
+      pitchHz: parseHz(voice.pitch),
+      ratePct: parsePct(voice.rate),
+      dspProfile: voice.dspProfile || "natural",
+      onProgress: prog => {
+        if (!prog.cached) {
+          setEngineProgress(
+            true,
+            `🧠 Descargando modelo neuronal ${meta ? meta.name : spec.modelId} (${prog.loadedMB} / ${prog.totalMB} MB)...`,
+            prog.percent
+          );
+        }
+      }
+    });
+    setEngineProgress(false);
+    await refreshCachedModelsStatus();
+    renderDownloadableModels();
+
+    const objUrl = URL.createObjectURL(result.blob);
+    state.previewAudio.src = objUrl;
     state.previewAudio.onended = () => {
       state.currentlyPlayingVoiceId = null;
       renderVoiceModal();
     };
     await state.previewAudio.play();
   } catch (err) {
+    setEngineProgress(false);
     state.currentlyPlayingVoiceId = null;
     renderVoiceModal();
     showToast(`Aviso en vista previa: ${err.message}`);
   }
+}
+
+function playAudioUrlOnce(url) {
+  return new Promise((resolve, reject) => {
+    state.previewAudio.src = url;
+    state.previewAudio.onended = () => {
+      state.currentlyPlayingVoiceId = null;
+      renderVoiceModal();
+    };
+    state.previewAudio.onerror = () => reject(new Error("Audio load failed"));
+    state.previewAudio.play().then(resolve).catch(reject);
+  });
 }
 
 async function synthesizeMainText() {
@@ -558,83 +652,160 @@ async function synthesizeMainText() {
   const voice = state.selectedVoice || state.voices[0];
   const baseHz = parseInt(document.getElementById("pitchRange").value, 10) || 0;
   const basePct = parseInt(document.getElementById("rateRange").value, 10) || 0;
-  const finalHz = Math.max(-50, Math.min(60, baseHz + state.activeEmotionPitchMod));
-  const finalPct = Math.max(-45, Math.min(55, basePct + state.activeEmotionRateMod));
-
-  const pitch = `${finalHz >= 0 ? "+" : ""}${finalHz}Hz`;
-  const rate = `${finalPct >= 0 ? "+" : ""}${finalPct}%`;
-  const speed = Number((1 + finalPct / 100).toFixed(2));
+  const finalHz = Math.max(-45, Math.min(55, baseHz + state.activeEmotionPitchMod));
+  const finalPct = Math.max(-40, Math.min(50, basePct + state.activeEmotionRateMod));
   const dspProfile = document.getElementById("dspProfileSelect").value;
   const engineMode = document.getElementById("engineModeSelect").value;
-  const trimSilence = document.getElementById("chkTrimSilence").checked;
-  const similarityEnh = document.getElementById("chkSimilarityEnh").checked;
+  const emoIntensity = (parseInt(document.getElementById("emoIntensityRange").value, 10) || 80) / 100;
+
+  // Mode 1: Instant Browser Speech (Zero download)
+  if (engineMode === "browser-instant") {
+    try {
+      const info = speakInstantBrowserVoice({ text, voice, pitchHz: finalHz, ratePct: finalPct });
+      showToast(`🗣️ Reproduciendo con voz instantánea: ${info.voiceUsed}. (Cambia a "Neuronal Autónomo" para descargar el WAV).`);
+    } catch (err) {
+      showToast(`Error: ${err.message}`);
+    }
+    return;
+  }
 
   const btn = document.getElementById("btnSynthesizeMain");
   const btnText = document.getElementById("btnSynthesizeText");
   btn.disabled = true;
-  btnText.textContent = "Sintetizando voz...";
+  btnText.textContent = "Sintetizando voz neuronal...";
 
   try {
-    const res = await apiFetch("/api/tts/synthesize", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        text,
-        voiceId: voice.id,
-        noizVoiceId: voice.noizVoiceId,
-        voiceName: voice.name,
-        shortName: voice.shortName,
-        pitch,
-        rate,
-        speed,
-        modelId: state.activeModelId,
-        emo: state.activeEmotionJson,
-        outputFormat: state.outputFormat,
-        trimSilence,
-        similarityEnh,
-        dspProfile,
-        engineMode,
-        isPreview: false
-      })
+    // Optional Mode 3: Only if user explicitly picked "Servidor Node Local Opcional"
+    if (engineMode === "local-proxy") {
+      try {
+        const res = await fetch("http://localhost:3000/api/tts/synthesize", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text,
+            voiceId: voice.id,
+            noizVoiceId: voice.noizVoiceId,
+            voiceName: voice.name,
+            shortName: voice.shortName,
+            pitch: `${finalHz >= 0 ? "+" : ""}${finalHz}Hz`,
+            rate: `${finalPct >= 0 ? "+" : ""}${finalPct}%`,
+            speed: Number((1 + finalPct / 100).toFixed(2)),
+            modelId: state.activeModelId,
+            emo: state.activeEmotionJson,
+            dspProfile,
+            apiKey: state.noizApiKey || ""
+          })
+        });
+        const data = await res.json();
+        if (res.ok && data.audioUrl) {
+          const fullUrl = data.audioUrl.startsWith("http") ? data.audioUrl : `http://localhost:3000${data.audioUrl}`;
+          const audioResp = await fetch(fullUrl);
+          const blob = await audioResp.blob();
+          await finalizeGeneratedBlob(blob, text, voice, "local-server-3000", "mp3");
+          return;
+        }
+      } catch (_) {
+        showToast("Servidor local (puerto 3000) apagado → cambiando automáticamente a Motor Neuronal Autónomo en Navegador...");
+      }
+    }
+
+    // Default Mode: 100% Autonomous Browser Piper ONNX Engine (Zero server!)
+    const spec = resolvePiperVoiceSpec(voice);
+    const meta = PIPER_MODELS[spec.modelId];
+
+    const result = await synthesizeInBrowser({
+      text,
+      voice,
+      pitchHz: finalHz,
+      ratePct: finalPct,
+      dspProfile,
+      emotionalIntensity: emoIntensity,
+      onProgress: prog => {
+        if (!prog.cached) {
+          setEngineProgress(
+            true,
+            `🧠 Descargando modelo neuronal ${meta ? meta.name : spec.modelId} (${prog.loadedMB} / ${prog.totalMB} MB)...`,
+            prog.percent
+          );
+        }
+      }
     });
 
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Fallo en la síntesis");
+    setEngineProgress(false);
+    await refreshCachedModelsStatus();
+    renderDownloadableModels();
 
-    displayGeneratedAudioResult(data, `${voice.name} (${voice.age} · ${voice.gender})`);
+    await finalizeGeneratedBlob(
+      result.blob,
+      text,
+      voice,
+      `Neuronal Autónomo (${spec.modelId})`,
+      "wav"
+    );
   } catch (err) {
-    showToast(`Error: ${err.message}`);
+    setEngineProgress(false);
+    console.error("Synthesis error:", err);
+    showToast(`Error generando voz: ${err.message}`);
   } finally {
     btn.disabled = false;
     btnText.textContent = "Speak It · Generar Voz";
   }
 }
 
-function displayGeneratedAudioResult(data, titleText) {
-  state.lastGeneratedResult = data;
-  state.history.unshift(data);
+async function finalizeGeneratedBlob(blob, text, voice, engineLabel, ext = "wav") {
+  const id = `gen-${Date.now()}`;
+  const safeName = (voice.displayNameClean || voice.name || "voz")
+    .replace(/[^a-zA-Z0-9_-]/g, "_")
+    .replace(/_+/g, "_")
+    .slice(0, 32);
+  const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const filename = `tts_${safeName}_${timestamp}.${ext}`;
+
+  await saveAudioBlobToDB(id, blob);
+  const objectUrl = URL.createObjectURL(blob);
+  state.blobUrlMap.set(id, objectUrl);
+
+  const entry = {
+    id,
+    text: text.slice(0, 400),
+    voiceId: voice.id,
+    voiceName: `${voice.name} (${voice.age} · ${voice.gender})`,
+    filename,
+    usedEngine: engineLabel,
+    audioUrl: objectUrl,
+    blob,
+    sizeKB: Math.round((blob.size / 1024) * 10) / 10,
+    createdAt: new Date().toISOString(),
+    hasBlobInDB: true
+  };
+
+  state.lastGeneratedResult = entry;
+  state.history.unshift(entry);
+  saveLocalUserData();
   renderHistory();
 
+  // Show master player
   const card = document.getElementById("audioResultCard");
   card.classList.remove("hidden");
-  document.getElementById("resultSourceBadge").textContent = `✓ ${data.usedEngine || "Audio Generado"}`;
-  document.getElementById("resultVoiceTitle").textContent = titleText;
-  document.getElementById("resultFilePathLabel").textContent = `Guardado en: ${data.localPath}`;
+  document.getElementById("resultSourceBadge").textContent = `✓ ${engineLabel}`;
+  document.getElementById("resultVoiceTitle").textContent = entry.voiceName;
+  document.getElementById("resultFilePathLabel").textContent = `${filename} · ${entry.sizeKB} KB · Guardado en tu navegador`;
 
-  const dlMp3 = document.getElementById("btnDownloadMp3");
-  dlMp3.href = data.audioUrl;
-  dlMp3.download = data.filename;
+  const dlBtn = document.getElementById("btnDownloadMp3");
+  dlBtn.href = objectUrl;
+  dlBtn.download = filename;
+  dlBtn.textContent = `⬇ Descargar ${ext.toUpperCase()} (${entry.sizeKB} KB)`;
 
   const mainAudio = document.getElementById("mainAudioElement");
-  mainAudio.src = data.audioUrl;
+  mainAudio.src = objectUrl;
   mainAudio.play().catch(() => {});
   drawWaveformAnimation(mainAudio);
 
-  showToast(`✓ Audio guardado en ${data.localPath}`);
+  showToast(`✓ Audio neuronal listo (${entry.sizeKB} KB). Pulsa "⬇ Descargar ${ext.toUpperCase()}" para guardarlo en tu PC.`);
 }
 
 // ============================================================================
-// 9. MULTI-SPEAKER DIALOGUE BLOCKS & SYNTHESIS
+// 9. MULTI-SPEAKER DIALOGUE BLOCKS & 100% BROWSER STITCHING
 // ============================================================================
 function addDialogueBlock(customVoice = null, initialText = "") {
   const ageRotation = ["Niño", "Mayor", "Adolescente", "Adulto", "Joven"];
@@ -673,7 +844,7 @@ function renderDialogueBlocks() {
           <img src="${b.voice.avatar}" alt="${b.voice.name}" onerror="this.src='https://noiz.ai/resource/img/tts/voice_clone_poster_3.jpg'" />
           <div>
             <strong style="font-size:0.86rem;">Párrafo #${idx + 2}: ${b.voice.name}</strong>
-            <div style="font-size:0.72rem; color:#9ea3b5;">${b.voice.age} · ${b.voice.gender} · ${b.voice.shortName} ▾</div>
+            <div style="font-size:0.72rem; color:#9ea3b5;">${b.voice.age} · ${b.voice.gender} ▾</div>
           </div>
         </div>
         <div style="display:flex; gap:6px;">
@@ -695,10 +866,10 @@ async function synthesizeFullDialogue() {
   const blocks = [];
   if (mainText) {
     blocks.push({
-      voiceName: mainVoice.displayNameClean || mainVoice.name,
-      shortName: mainVoice.shortName,
-      pitch: mainVoice.pitch || "+0Hz",
-      rate: mainVoice.rate || "+0%",
+      voice: mainVoice,
+      pitchHz: parseInt(document.getElementById("pitchRange").value, 10) || parseHz(mainVoice.pitch),
+      ratePct: parseInt(document.getElementById("rateRange").value, 10) || parsePct(mainVoice.rate),
+      dspProfile: document.getElementById("dspProfileSelect").value,
       text: mainText
     });
   }
@@ -706,10 +877,10 @@ async function synthesizeFullDialogue() {
   state.dialogueBlocks.forEach(b => {
     if (b.text && b.text.trim()) {
       blocks.push({
-        voiceName: b.voice.displayNameClean || b.voice.name,
-        shortName: b.voice.shortName,
-        pitch: b.voice.pitch || "+0Hz",
-        rate: b.voice.rate || "+0%",
+        voice: b.voice,
+        pitchHz: parseHz(b.voice.pitch),
+        ratePct: parsePct(b.voice.rate),
+        dspProfile: b.voice.dspProfile || "natural",
         text: b.text.trim()
       });
     }
@@ -722,19 +893,26 @@ async function synthesizeFullDialogue() {
 
   const btn = document.getElementById("btnSynthesizeDialogue");
   btn.disabled = true;
-  btn.textContent = "⏳ Generando diálogo multi-voz...";
+  btn.textContent = "⏳ Generando diálogo multi-voz en navegador...";
 
   try {
-    const res = await apiFetch("/api/tts/synthesize-dialogue", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ blocks })
+    const result = await synthesizeDialogueInBrowser(blocks, (curr, total, vName) => {
+      setEngineProgress(true, `🎬 Sintetizando locutor ${curr}/${total}: ${vName}...`, Math.round((curr / total) * 90));
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Error al generar diálogo");
+    setEngineProgress(false);
 
-    displayGeneratedAudioResult(data, data.voiceName);
+    const names = [...new Set(blocks.map(b => b.voice.displayNameClean || b.voice.name))].slice(0, 3).join(", ");
+    const combinedText = blocks.map(b => `[${b.voice.displayNameClean || b.voice.name}]: ${b.text}`).join(" | ");
+
+    await finalizeGeneratedBlob(
+      result.blob,
+      combinedText,
+      { id: "multi-speaker", name: `Diálogo (${names})`, displayNameClean: "dialogo_multivoz", age: "Multi", gender: "H/M" },
+      "Diálogo Multi-Locutor Autónomo",
+      "wav"
+    );
   } catch (err) {
+    setEngineProgress(false);
     showToast(`Error en diálogo: ${err.message}`);
   } finally {
     btn.disabled = false;
@@ -743,45 +921,7 @@ async function synthesizeFullDialogue() {
 }
 
 // ============================================================================
-// 10. LIVE NOIZ.AI EXPLORE SEARCH (15,612+ VOICES)
-// ============================================================================
-async function searchLiveNoizCatalog(appendMore = false) {
-  const q = state.filters.search.trim();
-  const skip = appendMore ? state.liveExploreSkip : 0;
-  showToast(`🌐 Consultando servidor de Noiz.ai en tiempo real (${q || "Español"})...`);
-
-  try {
-    const params = new URLSearchParams({
-      skip: String(skip),
-      limit: "24",
-      language_type: state.filters.language === "all" ? "" : state.filters.language || "es",
-      keyword: q
-    });
-    const res = await apiFetch(`/api/noiz/explore?${params.toString()}`);
-    const data = await res.json();
-    if (!res.ok || !data.voices) throw new Error(data.error || "Sin respuesta");
-
-    const existingIds = new Set(state.voices.map(v => v.id));
-    let added = 0;
-    data.voices.forEach(v => {
-      if (!existingIds.has(v.id)) {
-        state.voices.push(v);
-        existingIds.add(v.id);
-        added++;
-      }
-    });
-
-    state.liveExploreSkip = skip + 24;
-    document.getElementById("navTotalVoicesCount").textContent = state.voices.length;
-    renderVoiceModal();
-    showToast(`✓ ${added} nuevas voces reales traídas en vivo de Noiz.ai (Total disponibles en servidor: ${data.totalCount || "15,612"}).`);
-  } catch (err) {
-    showToast(`Aviso Live Noiz.ai: ${err.message}`);
-  }
-}
-
-// ============================================================================
-// 11. WAVEFORM ANIMATION & DSP WAV EXPORT
+// 10. WAVEFORM ANIMATION & CLIENT-SIDE DSP WAV RE-EXPORT
 // ============================================================================
 function drawWaveformAnimation(audioEl) {
   const canvas = document.getElementById("waveformCanvas");
@@ -841,69 +981,14 @@ function drawWaveformAnimation(audioEl) {
   renderFrame();
 }
 
-function audioBufferToWavBase64(buffer) {
-  const numOfChan = buffer.numberOfChannels;
-  const length = buffer.length * numOfChan * 2 + 44;
-  const out = new ArrayBuffer(length);
-  const view = new DataView(out);
-  const channels = [];
-  let sample;
-  let offset = 0;
-  let pos = 0;
-
-  function setUint16(data) {
-    view.setUint16(pos, data, true);
-    pos += 2;
-  }
-  function setUint32(data) {
-    view.setUint32(pos, data, true);
-    pos += 4;
-  }
-
-  setUint32(0x46464952);
-  setUint32(length - 8);
-  setUint32(0x45564157);
-  setUint32(0x20746d66);
-  setUint32(16);
-  setUint16(1);
-  setUint16(numOfChan);
-  setUint32(buffer.sampleRate);
-  setUint32(buffer.sampleRate * 2 * numOfChan);
-  setUint16(numOfChan * 2);
-  setUint16(16);
-  setUint32(0x61746164);
-  setUint32(length - pos - 4);
-
-  for (let i = 0; i < buffer.numberOfChannels; i++) {
-    channels.push(buffer.getChannelData(i));
-  }
-
-  while (pos < length) {
-    for (let i = 0; i < numOfChan; i++) {
-      sample = Math.max(-1, Math.min(1, channels[i][offset]));
-      sample = (0.5 + sample < 0 ? sample * 32768 : sample * 32767) | 0;
-      view.setInt16(pos, sample, true);
-      pos += 2;
-    }
-    offset++;
-  }
-
-  const bytes = new Uint8Array(out);
-  let binary = "";
-  for (let i = 0; i < bytes.byteLength; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
-}
-
 async function exportDspWavFile() {
   if (!state.lastGeneratedResult || !state.lastGeneratedResult.audioUrl) {
-    showToast("Primero genera un audio para exportarlo en WAV.");
+    showToast("Primero genera un audio para exportarlo con efecto DSP.");
     return;
   }
 
   const dspProfile = document.getElementById("dspProfileSelect").value;
-  showToast(`Procesando audio WAV con perfil acústico "${dspProfile}"...`);
+  showToast(`Aplicando filtro DSP "${dspProfile}" y descargando WAV...`);
 
   try {
     const response = await fetch(state.lastGeneratedResult.audioUrl);
@@ -953,117 +1038,100 @@ async function exportDspWavFile() {
     source.start(0);
 
     const renderedBuffer = await offlineCtx.startRendering();
-    const base64Wav = audioBufferToWavBase64(renderedBuffer);
-
-    const saveRes = await apiFetch("/api/tts/save-wav", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        base64Wav,
-        voiceName: state.lastGeneratedResult.voiceName
-      })
-    });
-    const savedData = await saveRes.json();
-
-    if (savedData.audioUrl) {
-      const a = document.createElement("a");
-      a.href = savedData.audioUrl;
-      a.download = savedData.filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      showToast(`✓ WAV guardado en: ${savedData.localPath}`);
-    }
+    const wavBlob = audioBufferToWavBlob(renderedBuffer);
+    const safeName = (state.lastGeneratedResult.voiceName || "voz").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 30);
+    triggerBlobDownload(wavBlob, `tts_dsp_${dspProfile}_${safeName}.wav`);
+    showToast("✓ WAV procesado con filtro DSP descargado en tu PC.");
   } catch (err) {
     showToast(`Error exportando WAV: ${err.message}`);
   }
 }
 
 // ============================================================================
-// 12. DOWNLOAD REAL NOIZ VOICE PACKS & ONNX MODELS TO LOCAL PC
+// 11. DOWNLOAD SINGLE VOICE, BATCH PACKS & OFFLINE ONNX MODELS (100% BROWSER)
 // ============================================================================
 async function downloadSingleVoicePack(voice) {
-  showToast(`⬇ Descargando audio original de "${voice.name}" en C:\\db\\Github\\tts\\voces_descargadas...`);
+  // If it's a local audio file hosted on IIS (like Coco!), download directly!
+  if (voice.realAudioUrl && voice.realAudioUrl.startsWith("/")) {
+    triggerBlobDownload(voice.realAudioUrl, `${voice.displayNameClean || voice.name}_original.mp3`);
+    showToast(`✓ Descargando audio original de "${voice.name}"...`);
+    return;
+  }
+
+  // Otherwise synthesize a high-quality WAV sample directly in the browser and download it!
+  showToast(`🧠 Generando muestra WAV de "${voice.name}" para descargar...`);
   try {
-    const res = await apiFetch("/api/voices/download-pack", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ voice })
+    const res = await synthesizeInBrowser({
+      text: voice.sampleText || `Hola, soy ${voice.displayNameClean || voice.name}, una voz lista para tus proyectos.`,
+      voice,
+      pitchHz: parseHz(voice.pitch),
+      ratePct: parsePct(voice.rate),
+      dspProfile: voice.dspProfile || "natural",
+      onProgress: prog => {
+        if (!prog.cached) {
+          setEngineProgress(true, `Descargando modelo neuronal (${prog.loadedMB} / ${prog.totalMB} MB)...`, prog.percent);
+        }
+      }
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error);
-
-    const a = document.createElement("a");
-    a.href = data.mp3Url;
-    a.download = `${voice.name.replace(/[^a-zA-Z0-9_-]/g, "_")}.${data.mp3Url.endsWith(".wav") ? "wav" : "mp3"}`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-
-    showToast(`✓ ${data.downloadedRealNoiz ? "Audio original de Noiz.ai" : "Muestra"} guardado en ${data.localMp3Path}`);
+    setEngineProgress(false);
+    const safeName = (voice.displayNameClean || voice.name).replace(/[^a-zA-Z0-9_-]/g, "_");
+    triggerBlobDownload(res.blob, `${safeName}_muestra.wav`);
+    showToast(`✓ Muestra WAV de "${voice.name}" descargada en tu PC.`);
   } catch (err) {
-    showToast(`Error al descargar voz: ${err.message}`);
+    setEngineProgress(false);
+    showToast(`Error descargando voz: ${err.message}`);
   }
 }
 
-async function downloadBatchVoicesByAge(ageGroup) {
-  const voicesToDownload = state.voices.filter(v => v.age === ageGroup && v.language === "es").slice(0, 12);
-  showToast(`Descargando pack de ${voicesToDownload.length} voces (${ageGroup}) en tu disco local...`);
-  try {
-    const res = await apiFetch("/api/voices/download-batch", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ voices: voicesToDownload })
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error);
-    showToast(`✓ ${data.count} voces (${ageGroup}) descargadas en: ${data.folderPath}`);
-  } catch (err) {
-    showToast(`Error descargando pack: ${err.message}`);
-  }
+function downloadBatchVoicesByAge(ageGroup) {
+  const voicesInGroup = state.voices.filter(v => v.age === ageGroup && v.language === "es");
+  const jsonBlob = new Blob([JSON.stringify(voicesInGroup, null, 2)], { type: "application/json" });
+  triggerBlobDownload(jsonBlob, `pack_voces_${ageGroup.toLowerCase()}_${voicesInGroup.length}_voces.json`);
+  showToast(`✓ Pack de ${voicesInGroup.length} voces (${ageGroup}) descargado en formato JSON.`);
 }
 
 function renderDownloadableModels() {
   const grid = document.getElementById("onnxModelsGrid");
   if (!grid) return;
 
-  grid.innerHTML = state.downloadableModels
+  const modelsList = Object.values(PIPER_MODELS);
+  grid.innerHTML = modelsList
     .map(m => {
-      const prog = m.progress;
+      const isCached = state.cachedModelIds.has(m.id);
+      const prog = state.modelDownloadProgress[m.id];
       const isDownloading = prog && prog.status === "downloading";
-      const isDone = m.isDownloaded || (prog && prog.status === "completed");
-      const pct = isDone ? 100 : isDownloading ? prog.percent || 15 : 0;
+      const pct = isCached ? 100 : isDownloading ? prog.percent || 10 : 0;
+      const directHfUrl = `https://huggingface.co/rhasspy/piper-voices/resolve/main/${m.path}?download=true`;
 
       return `
       <div class="model-card">
         <div class="model-card-header">
           <h4>${m.name}</h4>
-          <span class="model-size-badge">${m.size}</span>
+          <span class="model-size-badge">~${m.sizeMB} MB</span>
         </div>
         <div class="voice-badges-row">
-          <span class="voice-mini-tag">${m.engine}</span>
-          <span class="voice-mini-tag">${m.language}</span>
-          <span class="voice-mini-tag">${m.gender}</span>
+          <span class="voice-mini-tag">Piper ONNX WASM</span>
+          <span class="voice-mini-tag">${m.lang.toUpperCase()}</span>
+          ${isCached ? `<span class="voice-mini-tag real-noiz">✓ Listo Offline en Navegador</span>` : `<span class="voice-mini-tag">Bajo demanda</span>`}
         </div>
-        <p class="model-desc">${m.description}</p>
         <div class="model-progress-bar">
           <div class="model-progress-fill" style="width: ${pct}%"></div>
         </div>
         <div style="font-size: 0.72rem; color: #9ea3b5; font-family: monospace;">
           ${
-            isDone
-              ? `✓ Descargado en: ${m.localPath}`
+            isCached
+              ? "✓ Guardado permanentemente en tu navegador (funciona sin internet ni servidor)"
               : isDownloading
-              ? `⏳ Descargando a disco... ${pct}% (${prog.downloadedMB || 0} MB / ${prog.totalMB || "?"} MB)`
-              : `Destino local: C:\\db\\Github\\tts\\modelos_onnx\\${m.filename}`
+              ? `⏳ Descargando a caché offline... ${pct}% (${prog.loadedMB || 0} / ${prog.totalMB || m.sizeMB} MB)`
+              : "Pulsa precargar para tener esta voz neuronal instantánea y 100% offline."
           }
         </div>
         <div class="model-actions">
           <button class="btn-usar-voice" data-model-dl="${m.id}" ${isDownloading ? "disabled" : ""}>
-            ${isDone ? "✓ Re-descargar ONNX en Local" : isDownloading ? "Descargando..." : "⬇ Descargar Modelo ONNX a mi PC"}
+            ${isCached ? "✓ Ya en Caché Offline" : isDownloading ? "Descargando..." : "⬇ Precargar en Navegador (Offline)"}
           </button>
-          <a href="${m.onnxUrl}" target="_blank" rel="noopener" class="btn-ghost-sm" style="text-decoration:none; display:inline-flex; align-items:center;">
-            HuggingFace ↗
+          <a href="${directHfUrl}" target="_blank" rel="noopener" class="btn-ghost-sm" style="text-decoration:none; display:inline-flex; align-items:center;">
+            Archivo .onnx ↗
           </a>
         </div>
       </div>
@@ -1072,42 +1140,34 @@ function renderDownloadableModels() {
     .join("");
 }
 
-let modelPollInterval = null;
-async function startModelDownload(modelId) {
-  try {
-    const res = await apiFetch("/api/models/download", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ modelId })
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error);
+async function startBrowserModelPrefetch(modelId) {
+  if (state.modelDownloadProgress[modelId]?.status === "downloading") return;
+  state.modelDownloadProgress[modelId] = { status: "downloading", percent: 5 };
+  renderDownloadableModels();
 
-    showToast(`Descarga iniciada hacia ${data.localPath}`);
-    if (!modelPollInterval) {
-      modelPollInterval = setInterval(async () => {
-        const stRes = await apiFetch("/api/models/status");
-        const stData = await stRes.json();
-        let anyActive = false;
-        state.downloadableModels.forEach(m => {
-          m.progress = stData.progress[m.id] || null;
-          m.isDownloaded = (stData.downloadedFiles || []).includes(m.filename);
-          if (m.progress && m.progress.status === "downloading") anyActive = true;
-        });
-        renderDownloadableModels();
-        if (!anyActive) {
-          clearInterval(modelPollInterval);
-          modelPollInterval = null;
-        }
-      }, 1200);
-    }
+  try {
+    await prefetchModel(modelId, prog => {
+      state.modelDownloadProgress[modelId] = {
+        status: "downloading",
+        percent: prog.percent,
+        loadedMB: prog.loadedMB,
+        totalMB: prog.totalMB
+      };
+      renderDownloadableModels();
+    });
+    state.modelDownloadProgress[modelId] = { status: "completed", percent: 100 };
+    await refreshCachedModelsStatus();
+    renderDownloadableModels();
+    showToast(`✓ Modelo ${PIPER_MODELS[modelId].name} guardado offline en tu navegador.`);
   } catch (err) {
-    showToast(`Error al descargar modelo: ${err.message}`);
+    state.modelDownloadProgress[modelId] = { status: "error" };
+    renderDownloadableModels();
+    showToast(`Error precargando modelo: ${err.message}`);
   }
 }
 
 // ============================================================================
-// 13. RENDER HISTORY & DESIGNER BASE VOICES
+// 12. RENDER HISTORY & DESIGNER BASE VOICES
 // ============================================================================
 function renderHistory() {
   const list = document.getElementById("historyList");
@@ -1115,7 +1175,7 @@ function renderHistory() {
   badge.textContent = state.history.length;
 
   if (state.history.length === 0) {
-    list.innerHTML = `<p class="empty-hint" style="font-size:0.78rem; color:#6c7286;">Tus audios generados aparecerán aquí con descarga directa.</p>`;
+    list.innerHTML = `<p class="empty-hint" style="font-size:0.78rem; color:#6c7286;">Tus audios generados aparecerán aquí con reproducción y descarga directa.</p>`;
     return;
   }
 
@@ -1126,12 +1186,12 @@ function renderHistory() {
     <div class="history-item">
       <div class="history-item-top">
         <span>${item.voiceName}</span>
-        <span style="font-size:0.68rem; color:#86efac;">${item.sizeKB || 18} KB</span>
+        <span style="font-size:0.68rem; color:#86efac;">${item.sizeKB || 0} KB</span>
       </div>
       <div class="history-item-text">"${item.text}"</div>
       <div class="history-item-actions">
-        <button data-play-url="${item.audioUrl}">▶ Reproducir</button>
-        <a href="${item.audioUrl}" download="${item.filename}">⬇ Descargar</a>
+        <button data-play-history-id="${item.id}">▶ Reproducir</button>
+        <button data-dl-history-id="${item.id}">⬇ Descargar</button>
       </div>
     </div>
   `
@@ -1141,19 +1201,42 @@ function renderHistory() {
 
 function populateDesignerBaseVoices() {
   const select = document.getElementById("designBaseVoiceSelect");
-  const uniqueShortNames = new Map();
-  state.voices.forEach(v => {
-    if (v.shortName && !uniqueShortNames.has(v.shortName)) {
-      uniqueShortNames.set(v.shortName, v);
-    }
-  });
-  select.innerHTML = Array.from(uniqueShortNames.values())
-    .map(v => `<option value="${v.shortName}">${v.shortName} (${v.country} · ${v.gender})</option>`)
+  const models = Object.values(PIPER_MODELS);
+  select.innerHTML = models
+    .map(m => `<option value="${m.id}">${m.name}</option>`)
     .join("");
 }
 
 // ============================================================================
-// 14. EVENT LISTENERS & INTERACTIVE WORKFLOWS
+// 13. CLIENT-SIDE AUTO-EMOTIONS ENHANCER (100% INDEPENDENT)
+// ============================================================================
+function enhanceEmotionsLocally(text) {
+  const sentences = text.trim().split(/(?<=[.!?¡¿])\s+/);
+  return sentences
+    .map((s, idx) => {
+      const lower = s.toLowerCase();
+      if (lower.includes("ja, ja") || lower.includes("jaja") || lower.includes("divertid") || lower.includes("increíble") || lower.includes("feliz")) {
+        return `[Chuckles] ${s}`;
+      }
+      if (lower.includes("secreto") || lower.includes("silencio") || lower.includes("oscuridad") || lower.includes("noche") || lower.includes("miedo")) {
+        return `[Whisper] ${s} [Sigh]`;
+      }
+      if (lower.includes("triste") || lower.includes("recuerdo") || lower.includes("años") || lower.includes("jamás") || lower.includes("misericordia")) {
+        return `[Sigh] ${s}`;
+      }
+      if (s.includes("¡") || s.includes("!")) {
+        return `[Emphasis] ${s}`;
+      }
+      if (idx === 0) {
+        return `[Clear_throat] ${s}`;
+      }
+      return s;
+    })
+    .join(" ");
+}
+
+// ============================================================================
+// 14. EVENT LISTENERS
 // ============================================================================
 document.addEventListener("DOMContentLoaded", () => {
   setupFirebaseAuth();
@@ -1169,6 +1252,31 @@ document.addEventListener("DOMContentLoaded", () => {
       document.getElementById(`view-${viewName}`).classList.add("active");
     });
   });
+
+  // Go to Models View button
+  const btnGoToModels = document.getElementById("btnGoToModelsView");
+  if (btnGoToModels) {
+    btnGoToModels.addEventListener("click", () => {
+      document.querySelectorAll(".sidebar-nav-item").forEach(b => b.classList.remove("active"));
+      document.querySelector('.sidebar-nav-item[data-view="downloads"]')?.classList.add("active");
+      document.querySelectorAll(".view-section").forEach(s => s.classList.remove("active"));
+      document.getElementById("view-downloads").classList.add("active");
+    });
+  }
+
+  // Prefetch Top Spanish Models button
+  const btnPrefetchAll = document.getElementById("btnPrefetchTopSpanishModels");
+  if (btnPrefetchAll) {
+    btnPrefetchAll.addEventListener("click", async () => {
+      showToast("⚡ Precargando los 3 modelos principales de Español (España, México F y México M)...");
+      for (const mId of ["es_ES-sharvard-medium", "es_MX-claude-high", "es_MX-ald-medium"]) {
+        if (!state.cachedModelIds.has(mId)) {
+          await startBrowserModelPrefetch(mId);
+        }
+      }
+      showToast("✓ ¡Listo! Todos los modelos principales de Español quedaron guardados offline.");
+    });
+  }
 
   // Right Inspector Tabs (Settings / History)
   document.querySelectorAll(".inspector-tab").forEach(tab => {
@@ -1188,16 +1296,13 @@ document.addEventListener("DOMContentLoaded", () => {
       card.classList.add("active");
       state.activeModelId = card.getAttribute("data-model-id");
       const emoGroup = document.getElementById("emotionalIntensityGroup");
-      if (state.activeModelId === "v1") {
-        emoGroup.classList.add("hidden");
-      } else {
-        emoGroup.classList.remove("hidden");
-      }
-      showToast(`Modelo activo: ${card.querySelector("strong").textContent}`);
+      if (state.activeModelId === "v1") emoGroup.classList.add("hidden");
+      else emoGroup.classList.remove("hidden");
+      showToast(`Perfil de modelo activo: ${card.querySelector("strong").textContent}`);
     });
   });
 
-  // Output format pills (.MP3 / .WAV)
+  // Output format pills
   document.querySelectorAll(".format-pill").forEach(pill => {
     pill.addEventListener("click", () => {
       document.querySelectorAll(".format-pill").forEach(p => p.classList.remove("active"));
@@ -1218,49 +1323,34 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  // V3 Expressive Tag Chips (insert at cursor in active textarea)
+  // V3 Expressive Tag Chips
   document.querySelectorAll(".v3-tag-chip").forEach(chip => {
     chip.addEventListener("click", () => {
       const tag = chip.getAttribute("data-insert-tag");
       const textarea = document.getElementById("ttsTextInput");
       const start = textarea.selectionStart || textarea.value.length;
       const end = textarea.selectionEnd || textarea.value.length;
-      const before = textarea.value.slice(0, start);
-      const after = textarea.value.slice(end);
-      textarea.value = `${before} ${tag} ${after}`.replace(/\s+/g, " ");
+      textarea.value = `${textarea.value.slice(0, start)} ${tag} ${textarea.value.slice(end)}`.replace(/\s+/g, " ");
       document.getElementById("charCount").textContent = textarea.value.length;
       textarea.focus();
     });
   });
 
-  // Auto-Emotion Enhance Button
+  // Auto-Emotion Enhance Button (100% Client-Side)
   ["btnEmotionEnhance", "btnEmotionEnhanceTop"].forEach(id => {
     const el = document.getElementById(id);
     if (el) {
-      el.addEventListener("click", async () => {
+      el.addEventListener("click", () => {
         const textarea = document.getElementById("ttsTextInput");
         if (!textarea.value.trim()) return;
-        showToast("🎭 Analizando texto e insertando etiquetas expresivas V3...");
-        try {
-          const res = await apiFetch("/api/noiz/emotion-enhance", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ text: textarea.value })
-          });
-          const data = await res.json();
-          if (data.enhancedText) {
-            textarea.value = data.enhancedText;
-            document.getElementById("charCount").textContent = textarea.value.length;
-            showToast("✓ Etiquetas expresivas V3 añadidas automáticamente.");
-          }
-        } catch (err) {
-          showToast(`Error en Auto-Emociones: ${err.message}`);
-        }
+        textarea.value = enhanceEmotionsLocally(textarea.value);
+        document.getElementById("charCount").textContent = textarea.value.length;
+        showToast("✓ Etiquetas expresivas V3 añadidas automáticamente.");
       });
     }
   });
 
-  // Quick Age & Gender Selector Bar (Cycles through all voices in that group + plays real Noiz sample!)
+  // Quick Age & Gender Selector Bar
   document.querySelectorAll(".quick-age-btn").forEach(btn => {
     btn.addEventListener("click", () => {
       document.querySelectorAll(".quick-age-btn").forEach(b => b.classList.remove("active"));
@@ -1275,7 +1365,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const chosen = pool[idx % pool.length];
         state.quickAgeCursor[key] = idx + 1;
         selectActiveVoice(chosen, false);
-        previewVoice(chosen, false);
+        showToast(`Seleccionada voz ${age} (${gender}): ${chosen.name}`);
       }
     });
   });
@@ -1288,10 +1378,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       if (type === "coco") {
         const v = state.voices.find(x => x.noizVoiceId === "c0750aac") || state.voices[0];
-        if (v) {
-          selectActiveVoice(v, false);
-          previewVoice(v, false);
-        }
+        if (v) selectActiveVoice(v, false);
         input.value = "María madre de gracias, madre de piedad y misericordia, en la vida y en la muerte ampáranos gran señora. Amén. Oh Jesús mío, perdona nuestras culpas y pecados, líbranos del fuego del infierno, lleva al cielo a todas las almas.";
       } else if (type === "podcast") {
         const v = state.voices.find(x => x.noizVoiceId === "b0a1531a") || state.voices[0];
@@ -1331,7 +1418,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  // Use voice's original prompt button
+  // Use voice's original prompt
   document.getElementById("btnUseVoicePrompt").addEventListener("click", () => {
     if (state.selectedVoice && state.selectedVoice.sampleText) {
       const input = document.getElementById("ttsTextInput");
@@ -1340,18 +1427,13 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // Preview Real Original Noiz Audio in Studio
+  // Preview Original Sample vs Synthesize Preview
   document.getElementById("btnPreviewOriginalNoiz").addEventListener("click", () => {
-    if (state.selectedVoice) {
-      previewVoice(state.selectedVoice, false);
-    }
+    if (state.selectedVoice) previewVoice(state.selectedVoice, false);
   });
 
-  // Preview Synthesized Voice in Studio
   document.getElementById("btnPreviewCurrentVoice").addEventListener("click", () => {
-    if (state.selectedVoice) {
-      previewVoice(state.selectedVoice, true);
-    }
+    if (state.selectedVoice) previewVoice(state.selectedVoice, true);
   });
 
   // Speech-to-Text Dictation Mic
@@ -1374,7 +1456,7 @@ document.addEventListener("DOMContentLoaded", () => {
     rec.start();
   });
 
-  // Add Dialogue Speaker Block buttons
+  // Add Dialogue Speaker Block
   ["btnAddSpeakerBlock", "btnAddAnotherSpeaker", "btnAddDialogueMode"].forEach(id => {
     const el = document.getElementById(id);
     if (el) {
@@ -1398,9 +1480,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (prevBtn) {
       const idx = parseInt(prevBtn.getAttribute("data-preview-dlg"), 10);
       const blk = state.dialogueBlocks[idx];
-      if (blk) {
-        previewVoice({ ...blk.voice, sampleText: blk.text }, true);
-      }
+      if (blk) previewVoice({ ...blk.voice, sampleText: blk.text }, true);
       return;
     }
     const remBtn = e.target.closest("[data-remove-dlg]");
@@ -1415,13 +1495,10 @@ document.addEventListener("DOMContentLoaded", () => {
     const ta = e.target.closest("[data-dlg-textarea]");
     if (ta) {
       const idx = parseInt(ta.getAttribute("data-dlg-textarea"), 10);
-      if (state.dialogueBlocks[idx]) {
-        state.dialogueBlocks[idx].text = ta.value;
-      }
+      if (state.dialogueBlocks[idx]) state.dialogueBlocks[idx].text = ta.value;
     }
   });
 
-  // Synthesize Full Multi-Speaker Dialogue
   document.getElementById("btnSynthesizeDialogue").addEventListener("click", synthesizeFullDialogue);
 
   // Open Voice Selector Modal
@@ -1440,6 +1517,7 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btnCloseVoiceModal").addEventListener("click", () => {
     voiceModal.classList.add("hidden");
     state.previewAudio.pause();
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     state.currentlyPlayingVoiceId = null;
   });
 
@@ -1488,38 +1566,34 @@ document.addEventListener("DOMContentLoaded", () => {
   // Export WAV DSP button
   document.getElementById("btnDownloadWavDsp").addEventListener("click", exportDspWavFile);
 
-  // Open local folder buttons
-  document.getElementById("btnOpenAudioFolder").addEventListener("click", () => {
-    apiFetch("/api/open-folder", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ folderType: "audio" })
-    });
-    showToast("Abriendo carpeta C:\\db\\Github\\tts\\descargas_audio en Windows Explorer...");
-  });
+  // History list clicks (Loads audio from IndexedDB!)
+  document.getElementById("historyList").addEventListener("click", async e => {
+    const playBtn = e.target.closest("[data-play-history-id]");
+    const dlBtn = e.target.closest("[data-dl-history-id]");
+    const targetId = playBtn?.getAttribute("data-play-history-id") || dlBtn?.getAttribute("data-dl-history-id");
+    if (!targetId) return;
 
-  document.querySelectorAll("[data-folder]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const folderType = btn.getAttribute("data-folder");
-      apiFetch("/api/open-folder", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ folderType })
-      });
-      showToast("Abriendo carpeta local en el Explorador de Windows...");
-    });
-  });
+    const item = state.history.find(h => h.id === targetId);
+    let url = state.blobUrlMap.get(targetId);
+    if (!url) {
+      const blob = await getAudioBlobFromDB(targetId);
+      if (!blob) {
+        showToast("Este audio fue generado en una sesión anterior sin caché en navegador. Pulsa 'Speak It' para generarlo de nuevo.");
+        return;
+      }
+      url = URL.createObjectURL(blob);
+      state.blobUrlMap.set(targetId, url);
+    }
 
-  // History list clicks
-  document.getElementById("historyList").addEventListener("click", e => {
-    const playBtn = e.target.closest("[data-play-url]");
     if (playBtn) {
-      const url = playBtn.getAttribute("data-play-url");
       const mainAudio = document.getElementById("mainAudioElement");
       document.getElementById("audioResultCard").classList.remove("hidden");
+      document.getElementById("resultVoiceTitle").textContent = item ? item.voiceName : "Audio del historial";
       mainAudio.src = url;
       mainAudio.play();
       drawWaveformAnimation(mainAudio);
+    } else if (dlBtn) {
+      triggerBlobDownload(url, item ? item.filename : "audio_tts.wav");
     }
   });
 
@@ -1533,18 +1607,13 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  // Modal Search & Live Noiz Search
+  // Modal Search
   const searchInput = document.getElementById("voiceSearchInput");
   const clearSearchBtn = document.getElementById("btnClearSearch");
   searchInput.addEventListener("input", () => {
     state.filters.search = searchInput.value;
     clearSearchBtn.classList.toggle("hidden", !searchInput.value);
     renderVoiceModal();
-  });
-  searchInput.addEventListener("keydown", e => {
-    if (e.key === "Enter") {
-      searchLiveNoizCatalog(false);
-    }
   });
   clearSearchBtn.addEventListener("click", () => {
     searchInput.value = "";
@@ -1553,8 +1622,18 @@ document.addEventListener("DOMContentLoaded", () => {
     renderVoiceModal();
   });
 
-  document.getElementById("btnSearchLiveNoiz").addEventListener("click", () => searchLiveNoizCatalog(false));
-  document.getElementById("btnLoadMoreLiveNoiz").addEventListener("click", () => searchLiveNoizCatalog(true));
+  // Local instant search button (works 100% standalone across all 608 voices)
+  ["btnSearchLiveNoiz", "btnLoadMoreLiveNoiz", "btnSeeAllVoices"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener("click", () => {
+        state.filters.language = "all";
+        document.getElementById("filterLanguage").value = "all";
+        renderVoiceModal();
+        showToast(`Mostrando todas las ${getFilteredVoices().length} voces disponibles en el catálogo autónomo.`);
+      });
+    }
+  });
 
   // Modal Dropdown Filters
   document.getElementById("filterLanguage").addEventListener("change", e => {
@@ -1615,23 +1694,11 @@ document.addEventListener("DOMContentLoaded", () => {
     showToast("Filtros restablecidos.");
   });
 
-  document.getElementById("btnSeeAllVoices").addEventListener("click", () => {
-    searchLiveNoizCatalog(true);
-  });
-
-  document.getElementById("btnDownloadVisibleVoices").addEventListener("click", async () => {
-    const visible = getFilteredVoices().slice(0, 10);
-    if (visible.length === 0) return;
-    showToast(`Descargando ${visible.length} voces originales a C:\\db\\Github\\tts\\voces_descargadas...`);
-    const res = await apiFetch("/api/voices/download-batch", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ voices: visible })
-    });
-    const data = await res.json();
-    if (data.success) {
-      showToast(`✓ ${data.count} audios originales + perfiles JSON guardados en ${data.folderPath}`);
-    }
+  document.getElementById("btnDownloadVisibleVoices").addEventListener("click", () => {
+    const visible = getFilteredVoices();
+    const jsonBlob = new Blob([JSON.stringify(visible, null, 2)], { type: "application/json" });
+    triggerBlobDownload(jsonBlob, `voces_filtradas_${visible.length}.json`);
+    showToast(`✓ Catálogo de ${visible.length} voces exportado en JSON.`);
   });
 
   // Delegated clicks inside Voice Selector Modal
@@ -1655,11 +1722,6 @@ document.addEventListener("DOMContentLoaded", () => {
       if (state.favorites.has(voiceId)) state.favorites.delete(voiceId);
       else state.favorites.add(voiceId);
       renderVoiceModal();
-      await apiFetch("/api/userdata/favorite", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ voiceId })
-      });
       syncToFirestore();
     } else if (action === "download-voice") {
       e.stopPropagation();
@@ -1670,17 +1732,15 @@ document.addEventListener("DOMContentLoaded", () => {
   // Download Center Batch Pack Buttons
   document.querySelectorAll("[data-pack-age]").forEach(btn => {
     btn.addEventListener("click", () => {
-      const age = btn.getAttribute("data-pack-age");
-      downloadBatchVoicesByAge(age);
+      downloadBatchVoicesByAge(btn.getAttribute("data-pack-age"));
     });
   });
 
-  // Download Center ONNX Model Buttons
+  // Download Center ONNX Model Buttons (Prefetch directly into Browser Offline Cache)
   document.getElementById("onnxModelsGrid").addEventListener("click", e => {
     const dlBtn = e.target.closest("[data-model-dl]");
     if (dlBtn) {
-      const modelId = dlBtn.getAttribute("data-model-dl");
-      startModelDownload(modelId);
+      startBrowserModelPrefetch(dlBtn.getAttribute("data-model-dl"));
     }
   });
 
@@ -1730,29 +1790,24 @@ document.addEventListener("DOMContentLoaded", () => {
     showToast(`✓ Guion importado con ${lines.length} bloques de locutor.`);
   });
 
-  // API Key Modal
+  // API Key Modal (Saved in localStorage)
   const apiKeyModal = document.getElementById("apiKeyModal");
   document.getElementById("btnOpenApiKeyModal").addEventListener("click", () => {
+    document.getElementById("noizApiKeyInput").value = state.noizApiKey || "";
     apiKeyModal.classList.remove("hidden");
   });
   document.getElementById("btnCloseApiKeyModal").addEventListener("click", () => {
     apiKeyModal.classList.add("hidden");
   });
-  document.getElementById("btnSaveApiKey").addEventListener("click", async () => {
-    const apiKey = document.getElementById("noizApiKeyInput").value.trim();
-    const res = await apiFetch("/api/userdata/apikey", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ apiKey })
-    });
-    const data = await res.json();
-    state.hasNoizApiKey = Boolean(data.hasNoizApiKey);
+  document.getElementById("btnSaveApiKey").addEventListener("click", () => {
+    state.noizApiKey = document.getElementById("noizApiKeyInput").value.trim();
+    saveLocalUserData();
     updateApiKeyBadge();
     apiKeyModal.classList.add("hidden");
-    showToast(state.hasNoizApiKey ? "✓ API Key de Noiz.ai conectada y guardada en local." : "API Key eliminada (usando modo local ilimitado).");
+    showToast(state.noizApiKey ? "✓ API Key guardada en tu navegador." : "API Key eliminada.");
   });
 
-  // Voice Designer Modal
+  // Voice Designer Modal (100% Autonomous LocalStorage + Firebase)
   const designerModal = document.getElementById("voiceDesignerModal");
   ["btnOpenVoiceDesigner", "btnOpenDesignerTop", "btnShortcutClone", "btnShortcutDesign"].forEach(id => {
     const el = document.getElementById(id);
@@ -1769,16 +1824,16 @@ document.addEventListener("DOMContentLoaded", () => {
     const dspSel = document.getElementById("designDspProfile");
 
     if (age === "Niño") {
-      pSlider.value = 36;
-      rSlider.value = 7;
+      pSlider.value = 34;
+      rSlider.value = 6;
       dspSel.value = "child";
     } else if (age === "Adolescente") {
-      pSlider.value = 18;
-      rSlider.value = 6;
+      pSlider.value = 16;
+      rSlider.value = 5;
       dspSel.value = "teen";
     } else if (age === "Mayor") {
-      pSlider.value = -22;
-      rSlider.value = -12;
+      pSlider.value = -20;
+      rSlider.value = -10;
       dspSel.value = "elder";
     } else {
       pSlider.value = 0;
@@ -1806,10 +1861,13 @@ document.addEventListener("DOMContentLoaded", () => {
       {
         id: "temp-design",
         name: document.getElementById("designVoiceName").value || "Voz Diseñada",
+        gender: document.getElementById("designVoiceGender").value,
         age: document.getElementById("designVoiceAge").value,
-        shortName: document.getElementById("designBaseVoiceSelect").value,
+        language: "es",
+        locale: "es-ES",
         pitch: `${p >= 0 ? "+" : ""}${p}Hz`,
         rate: `${r >= 0 ? "+" : ""}${r}%`,
+        dspProfile: document.getElementById("designDspProfile").value,
         sampleText: document.getElementById("designSampleText").value
       },
       true
@@ -1821,38 +1879,43 @@ document.addEventListener("DOMContentLoaded", () => {
     const subtitle = document.getElementById("designVoiceSubtitle").value.trim();
     const gender = document.getElementById("designVoiceGender").value;
     const age = document.getElementById("designVoiceAge").value;
-    const shortName = document.getElementById("designBaseVoiceSelect").value;
     const dspProfile = document.getElementById("designDspProfile").value;
     const p = parseInt(document.getElementById("designPitchRange").value, 10);
     const r = parseInt(document.getElementById("designRateRange").value, 10);
     const sampleText = document.getElementById("designSampleText").value.trim();
 
-    const res = await apiFetch("/api/userdata/custom-voice", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        voice: {
-          name,
-          subtitle,
-          gender,
-          age,
-          shortName,
-          dspProfile,
-          pitch: `${p >= 0 ? "+" : ""}${p}Hz`,
-          rate: `${r >= 0 ? "+" : ""}${r}%`,
-          sampleText
-        }
-      })
-    });
-    const data = await res.json();
-    if (data.success && data.voice) {
-      state.voices.unshift(data.voice);
-      state.customVoices.unshift(data.voice);
-      await syncToFirestore();
-      designerModal.classList.add("hidden");
-      selectActiveVoice(data.voice, false);
-      renderVoiceModal();
-      showToast(`¡Voz "${data.voice.name}" guardada en "Mi voz" y sincronizada con Firebase!`);
-    }
+    const newVoice = {
+      id: `custom-${Date.now()}`,
+      noizVoiceId: null,
+      name,
+      displayNameClean: name,
+      subtitle: subtitle || `Voz personalizada · ${age} · ${gender}`,
+      shortName: document.getElementById("designBaseVoiceSelect").value || "es_ES-sharvard-medium",
+      language: "es",
+      locale: "es-ES",
+      country: "Personalizada",
+      flag: "✨",
+      gender,
+      age,
+      styles: ["Cálido"],
+      category: "custom",
+      avatar: "https://noiz.ai/resource/img/tts/voice_clone_poster_1.jpg",
+      realAudioUrl: null,
+      pitch: `${p >= 0 ? "+" : ""}${p}Hz`,
+      rate: `${r >= 0 ? "+" : ""}${r}%`,
+      dspProfile,
+      plays: "1",
+      likes: 1,
+      isCustom: true,
+      sampleText: sampleText || `Hola, soy ${name}, tu nueva voz personalizada.`
+    };
+
+    state.voices.unshift(newVoice);
+    state.customVoices.unshift(newVoice);
+    await syncToFirestore();
+    designerModal.classList.add("hidden");
+    selectActiveVoice(newVoice, false);
+    renderVoiceModal();
+    showToast(`¡Voz "${newVoice.name}" guardada en "Mi voz" (Navegador + Firebase)!`);
   });
 });

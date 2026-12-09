@@ -75,9 +75,9 @@
         <div class="firebase-status-card">
           <div class="fb-row">
             <span class="status-dot online"></span>
-            <span>Firebase: <strong>dbaeztts</strong></span>
+            <span><strong>100% Autónomo</strong> · Sin Servidor</span>
           </div>
-          <div class="fb-sub">243 Voces Reales Noiz + 56 Locutores Neuronales</div>
+          <div class="fb-sub">Motor Neuronal ONNX en Navegador + Firebase (dbaeztts)</div>
         </div>
 
         <div id="authContainer" class="auth-container">
@@ -250,8 +250,8 @@
                 <button id="btnAddAnotherSpeaker" class="btn-add-speaker">
                   ➕ Añadir otro Locutor al Diálogo
                 </button>
-                <button id="btnOpenAudioFolder" class="btn-secondary-action" title="Abrir C:\db\Github\tts\descargas_audio">
-                  📂 Carpeta de Descargas
+                <button id="btnGoToModelsView" class="btn-secondary-action" title="Gestionar modelos neuronales offline en tu navegador">
+                  🧠 Modelos Offline
                 </button>
               </div>
 
@@ -266,20 +266,34 @@
               </div>
             </div>
 
+            <!-- LIVE BROWSER MODEL LOADING PROGRESS BAR -->
+            <div id="engineProgressCard" class="audio-result-card hidden" style="padding: 12px 16px;">
+              <div style="display:flex; justify-content:space-between; font-size:0.82rem; margin-bottom:8px;">
+                <strong id="engineProgressTitle">🧠 Preparando motor neuronal en tu navegador...</strong>
+                <span id="engineProgressPct" style="color:#86efac; font-weight:700;">0%</span>
+              </div>
+              <div class="model-progress-bar">
+                <div id="engineProgressFill" class="model-progress-fill" style="width: 0%;"></div>
+              </div>
+              <div style="font-size:0.72rem; color:#9ea3b5; margin-top:6px;">
+                Solo se descarga una vez y queda guardado permanentemente offline en tu navegador (sin servidor ni programas externos).
+              </div>
+            </div>
+
             <!-- MASTER AUDIO PLAYER & WAVEFORM VISUALIZER -->
             <div id="audioResultCard" class="audio-result-card hidden">
               <div class="audio-result-top">
                 <div class="audio-result-meta">
-                  <span id="resultSourceBadge" class="result-badge-ready">✓ Audio Listo</span>
-                  <strong id="resultVoiceTitle">Bienvenida (Isabela)</strong>
-                  <span id="resultFilePathLabel" class="result-filepath">C:\db\Github\tts\descargas_audio\...</span>
+                  <span id="resultSourceBadge" class="result-badge-ready">✓ Audio Generado</span>
+                  <strong id="resultVoiceTitle">Coco</strong>
+                  <span id="resultFilePathLabel" class="result-filepath">Listo para reproducir y descargar</span>
                 </div>
                 <div class="audio-download-buttons">
                   <a id="btnDownloadMp3" href="#" download class="btn-download-pill mp3">
-                    ⬇ Descargar MP3
+                    ⬇ Descargar Audio
                   </a>
                   <button id="btnDownloadWavDsp" type="button" class="btn-download-pill wav">
-                    ⬇ Descargar WAV (48kHz + DSP)
+                    ⬇ Re-exportar WAV con Filtro DSP
                   </button>
                 </div>
               </div>
@@ -352,10 +366,9 @@
               <div class="inspector-section">
                 <label class="inspector-label" for="engineModeSelect">Motor de Síntesis</label>
                 <select id="engineModeSelect" class="studio-select">
-                  <option value="auto">⚡ Automático (Noiz Cloud + 56 Locutores Locales)</option>
-                  <option value="local-neural">💻 Local Ilimitado (56 Locutores + Timbre Único)</option>
-                  <option value="noiz-cloud">☁️ Noiz.ai Cloud API (/v1/text-to-speech)</option>
-                  <option value="noiz-guest">🌐 Noiz.ai Guest API (/v1/guest/text-to-speech)</option>
+                  <option value="browser-onnx" selected>🧠 Neuronal Autónomo en Navegador (100% Sin Servidor · WAV)</option>
+                  <option value="browser-instant">🗣️ Voz Instantánea del Navegador (Edge Natural / Windows)</option>
+                  <option value="local-proxy">💻 Servidor Node Local Opcional (solo si iniciaste puerto 3000)</option>
                 </select>
               </div>
 
@@ -438,89 +451,81 @@
               </div>
             </div>
 
-            <!-- TAB 2: HISTORY & LOCAL FOLDERS -->
+            <!-- TAB 2: HISTORY & BROWSER STORAGE -->
             <div id="inspector-history" class="inspector-tab-content">
               <div class="local-paths-box">
                 <div class="path-item">
-                  <span class="path-label">🎵 Audios Generados:</span>
-                  <code id="pathAudioDir">C:\db\Github\tts\descargas_audio</code>
-                  <button class="btn-open-dir-mini" data-folder="audio">Abrir en Windows</button>
+                  <span class="path-label">🟢 Modo 100% Independiente Activo:</span>
+                  <code>Todos los audios se generan en tu navegador (IndexedDB) y se descargan directo a tu carpeta de Descargas.</code>
                 </div>
                 <div class="path-item">
-                  <span class="path-label">🗣️ Voces Originales Descargadas:</span>
-                  <code id="pathVoicesDir">C:\db\Github\tts\voces_descargadas</code>
-                  <button class="btn-open-dir-mini" data-folder="voices">Abrir en Windows</button>
-                </div>
-                <div class="path-item">
-                  <span class="path-label">🧠 Modelos ONNX Offline:</span>
-                  <code id="pathModelsDir">C:\db\Github\tts\modelos_onnx</code>
-                  <button class="btn-open-dir-mini" data-folder="models">Abrir en Windows</button>
+                  <span class="path-label">🧠 Modelos Neuronales en Caché Offline:</span>
+                  <code id="cachedModelsSummary">Cargando estado de modelos...</code>
                 </div>
               </div>
 
               <div id="historyList" class="history-list">
-                <p class="empty-hint">Tus audios generados aparecerán aquí con descarga directa.</p>
+                <p class="empty-hint">Tus audios generados aparecerán aquí con reproducción y descarga directa en WAV.</p>
               </div>
             </div>
           </aside>
         </div>
       </div>
 
-      <!-- VIEW 2: DOWNLOAD CENTER (VOCES REALES NOIZ & MODELOS ONNX) -->
+      <!-- VIEW 2: DOWNLOAD CENTER (MODELOS OFFLINE EN NAVEGADOR & PACKS DE VOCES) -->
       <section id="view-downloads" class="view-section">
         <div class="downloads-container">
           <div class="downloads-header-banner">
             <div>
-              <h2>📥 Centro de Descarga de Voces Originales Noiz.ai y Modelos Locales</h2>
-              <p>Descarga los archivos de audio originales (<code>.wav</code> / <code>.mp3</code>) de las voces de <strong>noiz.ai</strong> por edad y género, o los modelos neuronales ONNX completos directamente a tu disco duro en <code>C:\db\Github\tts</code>.</p>
+              <h2>🧠 Modelos Neuronales Offline en tu Navegador y Descarga de Voces</h2>
+              <p>Tu aplicación en <strong>IIS (https://tts.laantillana.com)</strong> es <strong>100% independiente</strong>: no necesita ningún servidor Node ni programas externos. Precarga aquí los modelos neuronales Piper ONNX para usarlos al instante y sin conexión, o descarga los packs de voces directo a tu PC.</p>
             </div>
             <div class="downloads-banner-actions">
-              <button class="btn-secondary-action" data-folder="voices">📂 Abrir carpeta de Voces</button>
-              <button class="btn-secondary-action" data-folder="models">📂 Abrir carpeta de Modelos ONNX</button>
+              <button class="btn-speak-it" id="btnPrefetchTopSpanishModels">⚡ Precargar Modelos Principales de Español</button>
             </div>
           </div>
 
+          <div class="download-models-section">
+            <h3>1. Modelos Neuronales Piper ONNX (Se ejecutan 100% dentro de tu navegador)</h3>
+            <p class="section-sub">Al precargar un modelo, queda guardado permanentemente en la caché offline de tu navegador y genera voces de alta fidelidad en ~1 segundo sin servidor:</p>
+            <div id="onnxModelsGrid" class="models-grid"></div>
+          </div>
+
           <div class="download-packs-section">
-            <h3>1. Descargar Paquetes de Voces Reales de Noiz.ai por Edad y Género</h3>
-            <p class="section-sub">Descarga las grabaciones reales originales de Noiz.ai y sus perfiles JSON en <code>C:\db\Github\tts\voces_descargadas\</code>:</p>
+            <h3>2. Exportar Paquetes de Voces por Edad y Género (JSON + Audio)</h3>
+            <p class="section-sub">Descarga las fichas y enlaces de audio de cada grupo de edad directamente a tu carpeta de Descargas:</p>
             <div class="packs-grid">
               <div class="pack-card">
                 <div class="pack-icon">👧👦</div>
                 <h4>Pack Voces de Niños y Niñas (94 voces)</h4>
                 <p>Incluye Sandro · LatAm Boy, Mikel · Spain Boy, Fernanda · LatAm Girl, Itarte · Spain Girl, Anya Forger, El Niño Maravilla y más.</p>
-                <button class="btn-download-pack-batch" data-pack-age="Niño">⬇ Descargar Pack Niños en mi PC</button>
+                <button class="btn-download-pack-batch" data-pack-age="Niño">⬇ Descargar Pack Niños</button>
               </div>
               <div class="pack-card">
                 <div class="pack-icon">🧑👱‍♀️</div>
                 <h4>Pack Voces de Adolescentes (14 voces)</h4>
                 <p>Incluye The Student (Mateo), The Gamer (Fernan), The Hero (Peter Parker), Zelda Latino, El Estudiante (Sebastián) y más.</p>
-                <button class="btn-download-pack-batch" data-pack-age="Adolescente">⬇ Descargar Pack Adolescentes en mi PC</button>
+                <button class="btn-download-pack-batch" data-pack-age="Adolescente">⬇ Descargar Pack Adolescentes</button>
               </div>
               <div class="pack-card">
                 <div class="pack-icon">👩👨</div>
                 <h4>Pack Voces Jóvenes y Destacadas (21 voces)</h4>
                 <p>Incluye Bienvenida (Isabela), Pasión (Inma), Sebastián, Lulu, FER, Isabel y más.</p>
-                <button class="btn-download-pack-batch" data-pack-age="Joven">⬇ Descargar Pack Jóvenes en mi PC</button>
+                <button class="btn-download-pack-batch" data-pack-age="Joven">⬇ Descargar Pack Jóvenes</button>
               </div>
               <div class="pack-card">
                 <div class="pack-icon">👩‍💼👨‍💼</div>
                 <h4>Pack Voces Adultos y Personajes (94 voces)</h4>
                 <p>Incluye Energía (Mateo), Impulso (Miguel), Descubrimiento (Andrés), Gato con Botas, Melancolía (Rodrigo), La Doctora Líder, Homero Simpson y más.</p>
-                <button class="btn-download-pack-batch" data-pack-age="Adulto">⬇ Descargar Pack Adultos en mi PC</button>
+                <button class="btn-download-pack-batch" data-pack-age="Adulto">⬇ Descargar Pack Adultos</button>
               </div>
               <div class="pack-card">
                 <div class="pack-icon">👵👴</div>
                 <h4>Pack Voces de Mayores / Abuelos (20 voces)</h4>
-                <p>Incluye Don Carlos la Voz Porteña, La Abuela (Elena), El Abuelo Entusiasta, Santa Claus, El Señor del Terror, Alfred el Sabio Mayordomo y más.</p>
-                <button class="btn-download-pack-batch" data-pack-age="Mayor">⬇ Descargar Pack Mayores en mi PC</button>
+                <p>Incluye Coco, Don Carlos la Voz Porteña, La Abuela (Elena), El Abuelo Entusiasta, Santa Claus, El Señor del Terror y más.</p>
+                <button class="btn-download-pack-batch" data-pack-age="Mayor">⬇ Descargar Pack Mayores</button>
               </div>
             </div>
-          </div>
-
-          <div class="download-models-section">
-            <h3>2. Descargar Modelos Neuronales Open-Source 100% Offline (Hugging Face ONNX)</h3>
-            <p class="section-sub">Descarga los archivos <code>.onnx</code> y <code>.onnx.json</code> de Piper TTS y Kokoro-82M directamente a <code>C:\db\Github\tts\modelos_onnx\</code>:</p>
-            <div id="onnxModelsGrid" class="models-grid"></div>
           </div>
         </div>
       </section>

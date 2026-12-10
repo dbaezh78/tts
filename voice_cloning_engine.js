@@ -12,7 +12,7 @@
 //  6. IndexedDB Reference Audio Vault + Export/Import Voice Profile JSON
 // ============================================================================
 
-import { audioBufferToWavBlob } from "./browser_tts_engine.js?v=3.5";
+import { audioBufferToWavBlob } from "./browser_tts_engine.js?v=3.6";
 
 const REF_DB_NAME = "NoizStudioVoiceVaultDB";
 const REF_STORE_NAME = "reference_audios";

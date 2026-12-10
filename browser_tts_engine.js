@@ -530,12 +530,14 @@ export async function synthesizeInBrowser({
   }
 
   // Process through Web Audio OfflineAudioContext with clean mastering EQ (no distortion!)
+  const customDspEq = voice && voice.dspEq ? voice.dspEq : null;
   const renderedBuffer = await applyAcousticDsp(
     mergedPcm,
     sampleRate,
     pitchFactor,
     cleanFallback ? "clean_fallback" : dspProfile,
-    cleanFallback ? null : (acousticProfile || (voice && voice.acousticProfile) || null)
+    cleanFallback ? null : (acousticProfile || (voice && voice.acousticProfile) || null),
+    customDspEq
   );
   const wavBlob = audioBufferToWavBlob(renderedBuffer);
 
@@ -595,7 +597,7 @@ export async function synthesizeDialogueInBrowser(blocks, onBlockProgress) {
   };
 }
 
-async function applyAcousticDsp(pcmFloat32, sampleRate, pitchFactor, dspProfile, acousticProfile = null) {
+async function applyAcousticDsp(pcmFloat32, sampleRate, pitchFactor, dspProfile, acousticProfile = null, customDspEq = null) {
   const outLength = Math.max(1024, Math.ceil(pcmFloat32.length / pitchFactor) + (dspProfile === "horror" ? Math.floor(sampleRate * 0.6) : 0));
   const offlineCtx = new OfflineAudioContext(1, outLength, sampleRate);
 
@@ -616,8 +618,29 @@ async function applyAcousticDsp(pcmFloat32, sampleRate, pitchFactor, dspProfile,
 
   let lastNode = source;
 
-  // Clean high-clarity studio EQ (180Hz +2dB warm body + smooth 8500Hz lowpass — zero metallic/robotic artifacts!)
-  if (dspProfile === "clean_fallback" || dspProfile === "fray_agustin" || dspProfile === "biblico_david") {
+  // Custom JSON Profile `dsp_eq` chain (low_shelf + presence peaking + smooth lowpass)
+  if ((dspProfile === "custom_eq" || dspProfile === "clean_fallback") && customDspEq && typeof customDspEq === "object") {
+    const lowShelf = offlineCtx.createBiquadFilter();
+    lowShelf.type = "lowshelf";
+    lowShelf.frequency.value = Number(customDspEq.low_shelf_hz) || 180;
+    lowShelf.gain.value = Math.max(-10, Math.min(10, Number(customDspEq.low_shelf_db) || 0));
+
+    const presence = offlineCtx.createBiquadFilter();
+    presence.type = "peaking";
+    presence.frequency.value = Number(customDspEq.presence_hz) || 2800;
+    presence.Q.value = 1.0;
+    presence.gain.value = Math.max(-10, Math.min(10, Number(customDspEq.presence_db) || 0));
+
+    const smoothHigh = offlineCtx.createBiquadFilter();
+    smoothHigh.type = "lowpass";
+    smoothHigh.frequency.value = Math.max(2500, Math.min(18000, Number(customDspEq.lowpass_hz) || 8500));
+    smoothHigh.Q.value = 0.707;
+
+    lastNode.connect(lowShelf);
+    lowShelf.connect(presence);
+    presence.connect(smoothHigh);
+    lastNode = smoothHigh;
+  } else if (dspProfile === "clean_fallback" || dspProfile === "fray_agustin" || dspProfile === "biblico_david") {
     const warmBody = offlineCtx.createBiquadFilter();
     warmBody.type = "peaking";
     warmBody.frequency.value = 180;

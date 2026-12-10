@@ -27,7 +27,7 @@ import {
   saveAudioBlobToDB,
   getAudioBlobFromDB,
   audioBufferToWavBlob
-} from "./browser_tts_engine.js?v=3.5";
+} from "./browser_tts_engine.js?v=3.6";
 
 import {
   saveReferenceAudioToVault,
@@ -43,7 +43,7 @@ import {
   synthesizeWithNoizApi,
   synthesizeWithZeroShotCloudSpaces,
   synthesizeWithCustomZeroShotEndpoint
-} from "./voice_cloning_engine.js?v=3.5";
+} from "./voice_cloning_engine.js?v=3.6";
 
 import {
   EXPORT_PRESETS,
@@ -57,7 +57,14 @@ import {
   saveBookChunkBlob,
   loadAllBookChunks,
   clearBookCheckpoint
-} from "./book_and_mp3_engine.js?v=3.5";
+} from "./book_and_mp3_engine.js?v=3.6";
+
+import {
+  SAMPLE_VOICE_PROFILE_V1,
+  parseAndValidateVoiceProfileJson,
+  serializeVoiceToSchemaV1,
+  buildVoiceExportFilename
+} from "./voice_profile_io.js?v=3.6";
 
 // ============================================================================
 // 1. FIREBASE INITIALIZATION (dbaeztts / project-526674425669)
@@ -348,6 +355,10 @@ async function syncToFirestore(updatedVoice = null) {
           pitch: updatedVoice.pitch || "+0Hz",
           rate: updatedVoice.rate || "+0%",
           dspProfile: updatedVoice.dspProfile || "natural",
+          dspEq: updatedVoice.dspEq || null,
+          emotionalIntensity: typeof updatedVoice.emotionalIntensity === "number" ? updatedVoice.emotionalIntensity : 0.55,
+          sentencePauseSec: typeof updatedVoice.sentencePauseSec === "number" ? updatedVoice.sentencePauseSec : 0.45,
+          paragraphPauseSec: typeof updatedVoice.paragraphPauseSec === "number" ? updatedVoice.paragraphPauseSec : 0.85,
           piperModelId: updatedVoice.piperModelId || null,
           updatedAt: new Date().toISOString()
         },
@@ -476,7 +487,7 @@ function applyVoiceOverridesToCatalog() {
 
 async function initCatalog() {
   try {
-    const res = await fetch("./catalog.json?v=3.5", { cache: "no-store" });
+    const res = await fetch("./catalog.json?v=3.6", { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status} al cargar catalog.json`);
     const data = await res.json();
 
@@ -709,6 +720,11 @@ function renderVoiceModal() {
   document.getElementById("myVoicesCountBadge").textContent = myCount;
   document.getElementById("favVoicesCountBadge").textContent = state.favorites.size;
 
+  const myVoicesJsonToolbar = document.getElementById("myVoicesJsonToolbar");
+  if (myVoicesJsonToolbar) {
+    myVoicesJsonToolbar.classList.toggle("hidden", state.activeModalTab !== "my-voices");
+  }
+
   const featuredSection = document.getElementById("featuredSection");
   const featuredRow = document.getElementById("featuredCardsRow");
   const featuredVoices = state.voices.filter(v => v.category === "featured").slice(0, 5);
@@ -807,9 +823,10 @@ function renderVoiceCardHTML(v) {
       </div>
       <div class="voice-card-actions">
         <button class="btn-usar-voice" data-action="use" data-voice-id="${v.id}">Usar</button>
+        ${v.isCustom ? `<button class="btn-export-json-card" data-action="export-json" data-voice-id="${v.id}" title="Exportar configuración completa como archivo .JSON (dbaeztts-voice-v1)">📤 Exportar JSON</button>` : ""}
         <button class="btn-attach-ref-icon" data-action="attach-ref" data-voice-id="${v.id}" title="Cargar/Cambiar audio de referencia (.mp3/.wav)">📎</button>
         ${v.isCustom ? `<button class="btn-attach-ref-icon" data-action="reclone" data-voice-id="${v.id}" title="Editar o Re-clonar en Cloner">🧬</button>` : ""}
-        <button class="btn-dl-voice-icon" data-action="download-voice" data-voice-id="${v.id}" title="Descargar audio / perfil de esta voz">⬇</button>
+        <button class="btn-dl-voice-icon" data-action="download-voice" data-voice-id="${v.id}" title="Descargar audio / muestra de esta voz">⬇</button>
         ${v.isCustom ? `<button class="btn-delete-voice-icon" data-action="delete-custom" data-voice-id="${v.id}" title="Eliminar de Mi voz">🗑️</button>` : ""}
       </div>
     </div>
@@ -2165,7 +2182,25 @@ async function exportDspWavFile() {
     source.buffer = decoded;
 
     let lastNode = source;
-    if (dspProfile === "fray_agustin" || dspProfile === "biblico_david") {
+    const customEq = state.selectedVoice && state.selectedVoice.dspEq ? state.selectedVoice.dspEq : null;
+    if (dspProfile === "custom_eq" && customEq) {
+      const lowShelf = offlineCtx.createBiquadFilter();
+      lowShelf.type = "lowshelf";
+      lowShelf.frequency.value = Number(customEq.low_shelf_hz) || 180;
+      lowShelf.gain.value = Number(customEq.low_shelf_db) || 2.0;
+      const presence = offlineCtx.createBiquadFilter();
+      presence.type = "peaking";
+      presence.frequency.value = Number(customEq.presence_hz) || 2800;
+      presence.Q.value = 1.0;
+      presence.gain.value = Number(customEq.presence_db) || 1.5;
+      const smoothHigh = offlineCtx.createBiquadFilter();
+      smoothHigh.type = "lowpass";
+      smoothHigh.frequency.value = Number(customEq.lowpass_hz) || 8500;
+      lastNode.connect(lowShelf);
+      lowShelf.connect(presence);
+      presence.connect(smoothHigh);
+      lastNode = smoothHigh;
+    } else if (dspProfile === "fray_agustin" || dspProfile === "biblico_david") {
       const warmBody = offlineCtx.createBiquadFilter();
       warmBody.type = "peaking";
       warmBody.frequency.value = 180;
@@ -2420,12 +2455,186 @@ function enhanceEmotionsLocally(text) {
 }
 
 // ============================================================================
+// 14B. VOICE PROFILE JSON IMPORT / EXPORT (SCHEMA: dbaeztts-voice-v1)
+// Supports single object OR array of multiple voices, file upload OR direct paste!
+// ============================================================================
+async function exportSingleVoiceAsJson(voice, overrideRefBlob = null) {
+  if (!voice) {
+    showToast("No hay ninguna voz seleccionada para exportar.");
+    return;
+  }
+  try {
+    showToast(`📤 Preparando perfil JSON de "${voice.name}"...`);
+    let refBlob = overrideRefBlob || null;
+    if (!refBlob) {
+      const vaultRec = await getReferenceAudioFromVault(voice.id);
+      if (vaultRec && vaultRec.blob) {
+        refBlob = vaultRec.blob;
+      }
+    }
+    const schemaObj = await serializeVoiceToSchemaV1(voice, refBlob, true);
+    const jsonStr = JSON.stringify(schemaObj, null, 2);
+    const blob = new Blob([jsonStr], { type: "application/json;charset=utf-8" });
+    const filename = buildVoiceExportFilename(voice.displayNameClean || voice.name);
+    triggerBlobDownload(blob, filename);
+    showToast(`✓ Perfil exportado: ${filename} (${formatBytesLabel(blob.size)})`);
+  } catch (err) {
+    showToast(`Error exportando JSON: ${err.message}`);
+  }
+}
+
+async function exportAllMyVoicesAsJson() {
+  const myVoices = state.voices.filter(v => v.isCustom);
+  if (myVoices.length === 0) {
+    showToast('No hay voces personalizadas en "Mi voz" para exportar.');
+    return;
+  }
+  try {
+    showToast(`📤 Exportando ${myVoices.length} perfiles de "Mi voz"...`);
+    const exportedArr = [];
+    for (const v of myVoices) {
+      const vaultRec = await getReferenceAudioFromVault(v.id);
+      const schemaObj = await serializeVoiceToSchemaV1(v, vaultRec ? vaultRec.blob : null, true);
+      exportedArr.push(schemaObj);
+    }
+    const jsonStr = JSON.stringify(exportedArr, null, 2);
+    const blob = new Blob([jsonStr], { type: "application/json;charset=utf-8" });
+    const filename = `mis_voces_dbaeztts_${exportedArr.length}.json`;
+    triggerBlobDownload(blob, filename);
+    showToast(`✓ ${exportedArr.length} perfiles exportados en ${filename} (${formatBytesLabel(blob.size)})`);
+  } catch (err) {
+    showToast(`Error exportando colección JSON: ${err.message}`);
+  }
+}
+
+function previewJsonProfileTextarea() {
+  const textarea = document.getElementById("jsonProfileTextarea");
+  const previewBox = document.getElementById("jsonProfilePreviewBox");
+  if (!textarea || !previewBox) return null;
+
+  const raw = textarea.value.trim();
+  if (!raw) {
+    previewBox.classList.add("hidden");
+    previewBox.innerHTML = "";
+    return null;
+  }
+
+  try {
+    const { entries, warnings } = parseAndValidateVoiceProfileJson(raw);
+    previewBox.classList.remove("hidden", "invalid");
+    const itemsHtml = entries
+      .map(({ voice, refBlob }) => {
+        const eqText = voice.dspEq
+          ? `EQ: ${voice.dspEq.preset_name} (${voice.dspEq.low_shelf_hz}Hz ${voice.dspEq.low_shelf_db >= 0 ? "+" : ""}${voice.dspEq.low_shelf_db}dB · LP ${voice.dspEq.lowpass_hz}Hz)`
+          : `DSP: ${voice.dspProfile}`;
+        const refTag = refBlob
+          ? `🎙️ Audio Ref Base64 (${formatBytesLabel(refBlob.size)})`
+          : voice.refText
+          ? "📝 Transcripción incluida"
+          : "🎛️ Sin audio embebido";
+        return `
+          <div class="json-preview-item">
+            <div>
+              <strong>✓ ${voice.name}</strong>
+              <span style="color:#93c5fd;"> (${voice.age} · ${voice.gender} · ${voice.locale})</span>
+              <div style="font-size:0.72rem; color:#cbd5e1;">
+                Speed: ${voice.rate} · Pitch: ${voice.pitch} · Pausas: ${voice.sentencePauseSec}s/${voice.paragraphPauseSec}s · ${eqText}
+              </div>
+            </div>
+            <span style="font-size:0.72rem; color:#a7f3d0;">${refTag}</span>
+          </div>
+        `;
+      })
+      .join("");
+
+    const warnHtml =
+      warnings.length > 0
+        ? `<div style="margin-top:6px; font-size:0.72rem; color:#fde68a;">⚠️ ${warnings.join(" | ")}</div>`
+        : "";
+
+    previewBox.innerHTML = `
+      <div style="font-weight:700; margin-bottom:4px; color:#86efac;">
+        ✅ JSON válido (${entries.length} ${entries.length === 1 ? "perfil de voz listo" : "perfiles de voz listos"} para importar)
+      </div>
+      ${itemsHtml}
+      ${warnHtml}
+    `;
+    return { entries, warnings };
+  } catch (err) {
+    previewBox.classList.remove("hidden");
+    previewBox.classList.add("invalid");
+    previewBox.innerHTML = `<strong>❌ Error de validación JSON:</strong> ${err.message}`;
+    return null;
+  }
+}
+
+async function importVoiceProfilesFromJsonInput(rawJsonStr) {
+  const { entries } = parseAndValidateVoiceProfileJson(rawJsonStr);
+  const importedVoices = [];
+
+  for (const { voice, refBlob, refAudioMime } of entries) {
+    if (refBlob) {
+      try {
+        const norm = await normalizeAudioToCleanWav(refBlob, 15);
+        await saveReferenceAudioToVault(voice.id, {
+          blob: norm.wavBlob,
+          filename: `${voice.id}_imported_ref.wav`,
+          mimeType: "audio/wav",
+          durationSec: norm.durationSec,
+          refText: voice.refText || "",
+          acousticProfile: voice.acousticProfile || null
+        });
+      } catch (_) {
+        await saveReferenceAudioToVault(voice.id, {
+          blob: refBlob,
+          filename: `${voice.id}_imported_ref`,
+          mimeType: refAudioMime || "audio/wav",
+          durationSec: 0,
+          refText: voice.refText || "",
+          acousticProfile: null
+        });
+      }
+      state.vaultVoiceIds.add(voice.id);
+      voice.hasReferenceAudio = true;
+    }
+
+    const customIdx = state.customVoices.findIndex(v => v.id === voice.id);
+    if (customIdx >= 0) state.customVoices[customIdx] = voice;
+    else state.customVoices.unshift(voice);
+
+    const allIdx = state.voices.findIndex(v => v.id === voice.id);
+    if (allIdx >= 0) state.voices[allIdx] = voice;
+    else state.voices.unshift(voice);
+
+    await syncToFirestore(voice);
+    importedVoices.push(voice);
+  }
+
+  document.getElementById("navTotalVoicesCount").textContent = state.voices.length;
+  renderVoiceModal();
+
+  if (importedVoices.length > 0) {
+    const first = importedVoices[0];
+    selectActiveVoice(first, false);
+    if (first.sampleText) {
+      const ttsInput = document.getElementById("ttsTextInput");
+      if (ttsInput) {
+        ttsInput.value = first.sampleText;
+        refreshTextMetricsAndEstimates();
+      }
+    }
+  }
+
+  return importedVoices;
+}
+
+// ============================================================================
 // 15. EVENT LISTENERS
 // ============================================================================
 document.addEventListener("DOMContentLoaded", () => {
-  // Register Service Worker v3.5 so GitHub Pages & IIS purge stale caches immediately
+  // Register Service Worker v3.6 so GitHub Pages & IIS purge stale caches immediately
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
-    navigator.serviceWorker.register("./sw.js?v=3.5").catch(() => {});
+    navigator.serviceWorker.register("./sw.js?v=3.6").catch(() => {});
   }
 
   setupFirebaseAuth();
@@ -3080,6 +3289,9 @@ document.addEventListener("DOMContentLoaded", () => {
       else state.favorites.add(voiceId);
       renderVoiceModal();
       syncToFirestore();
+    } else if (action === "export-json") {
+      e.stopPropagation();
+      await exportSingleVoiceAsJson(voice);
     } else if (action === "attach-ref") {
       e.stopPropagation();
       state.attachTargetVoiceId = voice.id;
@@ -3349,55 +3561,130 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("designRateLabel").textContent = `${v >= 0 ? "+" : ""}${v}%`;
   });
 
-  // Working "▶ Probar voz diseñada / clonada", "💾 Guardar en Mi voz", and Export/Import Profile JSON
+  // Working "▶ Probar voz diseñada / clonada", "💾 Guardar en Mi voz", and JSON Import/Export System
   document.getElementById("btnTestDesignedVoice").addEventListener("click", testDesignedOrClonedVoiceInModal);
   document.getElementById("btnSaveDesignedVoice").addEventListener("click", saveDesignedOrClonedVoice);
 
-  document.getElementById("btnExportVoiceProfile")?.addEventListener("click", async () => {
-    try {
-      const draft = buildDraftVoiceFromModal();
-      let refAudioBase64 = null;
-      if (state.pendingClone && state.pendingClone.wavBlob) {
-        refAudioBase64 = await blobToBase64(state.pendingClone.wavBlob);
-      }
-      const payload = {
-        format: "noiz-studio-voice-profile-v3.5",
-        exportedAt: new Date().toISOString(),
-        voice: draft,
-        refAudioBase64
-      };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-      const safeName = (draft.name || "mi_voz").replace(/[^a-zA-Z0-9_-]/g, "_");
-      triggerBlobDownload(blob, `perfil_voz_${safeName}.json`);
-      showToast(`📤 Perfil "${draft.name}" exportado (.json).`);
-    } catch (err) {
-      showToast(`Error exportando perfil: ${err.message}`);
-    }
+  const jsonProfileModal = document.getElementById("voiceProfileJsonModal");
+  const jsonTextarea = document.getElementById("jsonProfileTextarea");
+  const jsonFileInput = document.getElementById("jsonProfileFileInput");
+  const jsonDropZone = document.getElementById("jsonProfileDropZone");
+
+  function openJsonProfileModal() {
+    if (!jsonProfileModal) return;
+    jsonProfileModal.classList.remove("hidden");
+    previewJsonProfileTextarea();
+  }
+
+  ["btnOpenJsonImportFromLibrary", "btnOpenJsonImportMyVoices", "btnImportVoiceProfile"].forEach(id => {
+    document.getElementById(id)?.addEventListener("click", () => {
+      openJsonProfileModal();
+    });
   });
 
-  const importProfileInput = document.getElementById("importVoiceProfileInput");
-  document.getElementById("btnImportVoiceProfile")?.addEventListener("click", () => {
-    importProfileInput.value = "";
-    importProfileInput.click();
+  document.getElementById("btnCloseJsonProfileModal")?.addEventListener("click", () => {
+    jsonProfileModal?.classList.add("hidden");
   });
-  importProfileInput?.addEventListener("change", async e => {
-    const file = e.target.files?.[0];
+
+  document.getElementById("btnExportAllMyVoicesJson")?.addEventListener("click", () => {
+    exportAllMyVoicesAsJson();
+  });
+
+  document.getElementById("btnExportVoiceProfile")?.addEventListener("click", async () => {
+    const draft = buildDraftVoiceFromModal();
+    await exportSingleVoiceAsJson(draft, state.pendingClone ? state.pendingClone.wavBlob : null);
+  });
+
+  document.getElementById("btnExportActiveVoiceJsonFromModal")?.addEventListener("click", async () => {
+    await exportSingleVoiceAsJson(state.selectedVoice || state.voices[0]);
+  });
+
+  // Load .json file via Drag & Drop or Picker into the JSON Modal
+  async function loadJsonFileIntoModal(file) {
     if (!file) return;
     try {
-      const parsed = JSON.parse(await file.text());
-      const v = parsed.voice || parsed;
-      if (!v || !v.name) throw new Error("Archivo JSON de perfil no válido.");
-      document.getElementById("designVoiceName").value = v.name || "";
-      document.getElementById("designVoiceSubtitle").value = v.subtitle || "";
-      document.getElementById("cloneRefTranscriptInput").value = v.refText || "";
-      document.getElementById("designSampleText").value = v.sampleText || "";
-      if (parsed.refAudioBase64) {
-        const wavBlob = base64ToBlob(parsed.refAudioBase64, "audio/wav");
-        await processCloneReferenceFile(wavBlob, `${v.name}_importado.wav`);
-      }
-      showToast(`📥 Perfil "${v.name}" importado. Pulsa "💾 Guardar en Mi voz".`);
+      const content = await file.text();
+      jsonTextarea.value = content;
+      document.getElementById("jsonDropZoneTitle").textContent = `✓ Archivo cargado: ${file.name} (${formatBytesLabel(file.size)})`;
+      previewJsonProfileTextarea();
     } catch (err) {
-      showToast(`Error importando perfil: ${err.message}`);
+      showToast(`Error leyendo archivo JSON: ${err.message}`);
+    }
+  }
+
+  document.getElementById("btnPickJsonProfileFile")?.addEventListener("click", e => {
+    e.stopPropagation();
+    jsonFileInput.value = "";
+    jsonFileInput.click();
+  });
+  jsonDropZone?.addEventListener("click", () => {
+    jsonFileInput.value = "";
+    jsonFileInput.click();
+  });
+  jsonDropZone?.addEventListener("dragover", e => {
+    e.preventDefault();
+    jsonDropZone.classList.add("dragover");
+  });
+  jsonDropZone?.addEventListener("dragleave", () => jsonDropZone.classList.remove("dragover"));
+  jsonDropZone?.addEventListener("drop", async e => {
+    e.preventDefault();
+    jsonDropZone.classList.remove("dragover");
+    const file = e.dataTransfer?.files?.[0];
+    if (file) await loadJsonFileIntoModal(file);
+  });
+  jsonFileInput?.addEventListener("change", async e => {
+    const file = e.target.files?.[0];
+    if (file) await loadJsonFileIntoModal(file);
+  });
+
+  jsonTextarea?.addEventListener("input", () => {
+    previewJsonProfileTextarea();
+  });
+
+  document.getElementById("btnLoadSampleVoiceJson")?.addEventListener("click", () => {
+    jsonTextarea.value = JSON.stringify(SAMPLE_VOICE_PROFILE_V1, null, 2);
+    previewJsonProfileTextarea();
+    showToast("📋 Plantilla estándar dbaeztts-voice-v1 cargada. Puedes editarla o pulsar Validar e Importar.");
+  });
+
+  document.getElementById("btnClearJsonProfileText")?.addEventListener("click", () => {
+    jsonTextarea.value = "";
+    document.getElementById("jsonDropZoneTitle").innerHTML = 'Arrastra un archivo <code>.json</code> aquí o haz clic para seleccionarlo';
+    previewJsonProfileTextarea();
+  });
+
+  document.getElementById("btnConfirmImportJsonProfile")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btnConfirmImportJsonProfile");
+    const raw = jsonTextarea.value.trim();
+    if (!raw) {
+      showToast("Pega un código JSON o selecciona un archivo .json antes de importar.");
+      return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = "⏳ Validando e importando perfiles...";
+    try {
+      const imported = await importVoiceProfilesFromJsonInput(raw);
+      jsonProfileModal.classList.add("hidden");
+      document.getElementById("voiceDesignerModal")?.classList.add("hidden");
+      // Switch library modal to "Mi voz" if open so user immediately sees their imported voices
+      if (!voiceModal.classList.contains("hidden")) {
+        document.querySelectorAll(".noiz-tab").forEach(t => {
+          t.classList.toggle("active", t.getAttribute("data-modal-tab") === "my-voices");
+        });
+        state.activeModalTab = "my-voices";
+        renderVoiceModal();
+      }
+      const names = imported.map(v => v.name).slice(0, 3).join(", ");
+      showToast(
+        `✅ ${imported.length === 1 ? "Perfil importado" : `${imported.length} perfiles importados`} en "Mi voz": ${names}`
+      );
+    } catch (err) {
+      previewJsonProfileTextarea();
+      showToast(`❌ Error importando JSON: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '✅ Validar e Importar a "Mi voz" (IndexedDB + Firebase)';
     }
   });
 });

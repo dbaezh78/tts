@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css?v=3.5" />
+  <link rel="stylesheet" href="./styles.css?v=3.6" />
 </head>
 <body>
   <div class="app-shell">
@@ -527,6 +527,7 @@
                 <label class="inspector-label" for="dspProfileSelect">Filtro Acústico y Timbre DSP</label>
                 <select id="dspProfileSelect" class="studio-select">
                   <option value="natural">🎙️ Studio (Estudio Original)</option>
+                  <option value="custom_eq">🎛️ EQ Personalizado (Perfil JSON `dsp_eq`)</option>
                   <option value="fray_agustin">🕊️ Fray Agustín · Cálido y Templado (180Hz +2dB · 8.5kHz)</option>
                   <option value="biblico_david">📖 Timbre Cálido de Estudio (Voz para Biblia Don David)</option>
                   <option value="warm_elder">👴 Señor Mayor Cálido (Resonancia Pectoral Realista)</option>
@@ -667,13 +668,30 @@
           <button class="noiz-tab" data-modal-tab="favorites">Favoritos <span id="favVoicesCountBadge" class="mini-count">6</span></button>
         </div>
 
-        <button id="btnOpenVoiceDesigner" class="noiz-clone-btn">
-          <span class="clone-badges">
-            <span class="clone-icon-purple">🧬</span>
-            <span class="clone-icon-green">✨</span>
-          </span>
-          <span>Clonar o diseñar una voz</span>
-        </button>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <button id="btnOpenJsonImportFromLibrary" type="button" class="btn-json-io-pill" title="Importar o Exportar perfiles de voz en formato JSON estándar (dbaeztts-voice-v1)">
+            📥 Importar Perfil JSON
+          </button>
+          <button id="btnOpenVoiceDesigner" class="noiz-clone-btn">
+            <span class="clone-badges">
+              <span class="clone-icon-purple">🧬</span>
+              <span class="clone-icon-green">✨</span>
+            </span>
+            <span>Clonar o diseñar una voz</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Dedicated "Mi voz" JSON Import/Export Toolbar (visible in Mi voz tab) -->
+      <div id="myVoicesJsonToolbar" class="my-voices-json-toolbar hidden">
+        <div class="my-voices-json-info">
+          <strong>📦 Perfiles de Voz Portables (<code>dbaeztts-voice-v1</code>)</strong>
+          <span>Importa una o varias voces desde un archivo <code>.json</code> o pegando código JSON, o exporta tus voces guardadas con su EQ, transcripción y audio de referencia.</span>
+        </div>
+        <div class="my-voices-json-actions">
+          <button type="button" id="btnOpenJsonImportMyVoices" class="btn-json-io-pill primary">📥 Importar Perfil JSON</button>
+          <button type="button" id="btnExportAllMyVoicesJson" class="btn-json-io-pill">📤 Exportar Todas ("Mi voz")</button>
+        </div>
       </div>
 
       <!-- Search Input + Live Search Button + Filtrar -->
@@ -964,6 +982,7 @@
               <label>Perfil Acústico DSP</label>
               <select id="designDspProfile" class="studio-select">
                 <option value="natural">Studio Natural</option>
+                <option value="custom_eq">🎛️ EQ Personalizado (Perfil JSON)</option>
                 <option value="fray_agustin">🕊️ Fray Agustín · Cálido y Templado (Alta Claridad)</option>
                 <option value="biblico_david">📖 Timbre Cálido de Estudio (Voz para Biblia Don David)</option>
                 <option value="warm_elder">👴 Señor Mayor Cálido (Resonancia Pectoral)</option>
@@ -1010,10 +1029,65 @@
             💾 Guardar en "Mi voz" (IndexedDB + Firebase)
           </button>
         </div>
-        <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:8px;">
+        <div class="designer-json-footer-bar">
           <input type="file" id="importVoiceProfileInput" accept=".json,application/json" class="hidden" />
-          <button id="btnImportVoiceProfile" type="button" class="btn-ghost-sm">📥 Importar Perfil (.json)</button>
-          <button id="btnExportVoiceProfile" type="button" class="btn-ghost-sm">📤 Descargar Perfil (.json)</button>
+          <button id="btnImportVoiceProfile" type="button" class="btn-json-io-pill primary">📥 Importar Perfil JSON</button>
+          <button id="btnExportVoiceProfile" type="button" class="btn-json-io-pill">📤 Exportar JSON</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================= -->
+  <!-- MODAL IMPORTAR / EXPORTAR PERFIL DE VOZ (.JSON · dbaeztts-voice-v1)       -->
+  <!-- ========================================================================= -->
+  <div id="voiceProfileJsonModal" class="noiz-modal-backdrop hidden">
+    <div class="noiz-modal-dialog cloner-modal-dialog json-profile-dialog">
+      <div class="noiz-modal-header">
+        <div class="modal-header-left">
+          <h2>📥 Importar / Exportar Perfil de Voz (.JSON)</h2>
+          <span class="live-noiz-pill">Esquema estándar: dbaeztts-voice-v1</span>
+        </div>
+        <button id="btnCloseJsonProfileModal" class="noiz-close-btn" title="Cerrar">✕</button>
+      </div>
+
+      <div class="designer-body cloner-body-scroll">
+        <p class="designer-intro">
+          Importa un perfil individual o un <strong>array <code>[ ... ]</code> con múltiples voces</strong> subiendo un archivo <code>.json</code> o pegando directamente el bloque JSON abajo. Se aplican automáticamente sus parámetros acústicos (<code>speed</code>, <code>pitch_hz</code>, pausas, <code>dsp_eq</code>, locutor base, <code>noiz_voice_id</code>, transcripción y audio de referencia en Base64).
+        </p>
+
+        <!-- Option 1: Upload .JSON file (Drag & Drop or Picker) -->
+        <div id="jsonProfileDropZone" class="clone-dropzone json-dropzone">
+          <input type="file" id="jsonProfileFileInput" accept=".json,application/json" class="hidden" />
+          <div class="dropzone-icon">📄📥</div>
+          <strong id="jsonDropZoneTitle">Arrastra un archivo <code>.json</code> aquí o haz clic para seleccionarlo</strong>
+          <span class="dropzone-sub">Soporta 1 perfil o un array de múltiples voces (<code>dbaeztts-voice-v1</code>)</span>
+          <button type="button" id="btnPickJsonProfileFile" class="btn-ghost-sm" style="margin-top:6px;">Seleccionar archivo .json</button>
+        </div>
+
+        <!-- Option 2: Direct JSON Code Editor / Paste -->
+        <div class="form-field full-width">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+            <label for="jsonProfileTextarea">📝 O pega directamente tu bloque de código JSON aquí:</label>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" id="btnLoadSampleVoiceJson" class="btn-ghost-sm">📋 Cargar plantilla ejemplo (Fray Agustín v1)</button>
+              <button type="button" id="btnClearJsonProfileText" class="btn-ghost-sm">Limpiar</button>
+            </div>
+          </div>
+          <textarea id="jsonProfileTextarea" rows="11" class="json-code-textarea" spellcheck="false" placeholder='{&#10;  "schema_version": "dbaeztts-voice-v1",&#10;  "id": "custom_mi_voz_01",&#10;  "name": "Mi Voz Personalizada",&#10;  ...&#10;}'></textarea>
+        </div>
+
+        <!-- Live Schema Validation Preview -->
+        <div id="jsonProfilePreviewBox" class="json-preview-box hidden"></div>
+
+        <!-- Actions: Import + Quick Export Active Voice -->
+        <div class="designer-actions" style="flex-wrap:wrap;">
+          <button type="button" id="btnConfirmImportJsonProfile" class="btn-speak-it" style="flex:1.4; justify-content:center;">
+            ✅ Validar e Importar a "Mi voz" (IndexedDB + Firebase)
+          </button>
+          <button type="button" id="btnExportActiveVoiceJsonFromModal" class="btn-secondary-action" style="flex:1;">
+            📤 Exportar Voz Activa (.JSON)
+          </button>
         </div>
       </div>
     </div>
@@ -1025,6 +1099,6 @@
   <!-- Toast Notification -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=3.5"></script>
+  <script type="module" src="./app.js?v=3.6"></script>
 </body>
 </html>

@@ -3,7 +3,7 @@
 // 100% Client-Side for GitHub Pages & IIS — handles 80,000+ chars (Proverbios!)
 // ============================================================================
 
-import { audioBufferToWavBlob } from "./browser_tts_engine.js?v=3.5";
+import { audioBufferToWavBlob } from "./browser_tts_engine.js?v=3.6";
 
 const BOOK_DB_NAME = "NoizBookQueueDB";
 const BOOK_META_STORE = "meta";
@@ -115,7 +115,7 @@ export function ensureLameJsLoaded() {
     };
 
     // Prefer HTTPS jsDelivr CDN with instant bundled local fallback (works online & offline on GitHub Pages + IIS)
-    loadScript("./vendor/lame.min.js?v=3.5", () => {
+    loadScript("./vendor/lame.min.js?v=3.6", () => {
       loadScript("https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js", () => {
         lameLoadedPromise = null;
         reject(new Error("No se pudo cargar lamejs desde local ni CDN."));

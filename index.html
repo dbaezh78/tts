@@ -4,10 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Noiz AI Studio V3 Pro · Text-to-Speech, Voice Clone & 15,612+ Voces (dbaeztts)</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎙️</text></svg>" />
+  <link rel="shortcut icon" href="./favicon.ico" />
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css?v=3.4" />
+  <link rel="stylesheet" href="./styles.css?v=3.5" />
 </head>
 <body>
   <div class="app-shell">
@@ -144,7 +146,7 @@
                 <button class="quick-age-btn" data-quick-age="Adulto" data-quick-gender="Femenino">👩‍💼 Adulta F (30)</button>
                 <button class="quick-age-btn" data-quick-age="Adulto" data-quick-gender="Masculino">👨‍💼 Adulto M (64)</button>
                 <button class="quick-age-btn" data-quick-age="Mayor" data-quick-gender="Femenino">👵 Mayor / Abuela (9)</button>
-                <button class="quick-age-btn" data-quick-age="Mayor" data-quick-gender="Masculino">👴 Mayor / Don David (13)</button>
+                <button class="quick-age-btn" data-quick-age="Mayor" data-quick-gender="Masculino">👴 Mayor / Fray Agustín (14)</button>
               </div>
             </div>
 
@@ -191,7 +193,8 @@
             <!-- Script Generator Templates Row -->
             <div class="script-templates-bar">
               <span class="templates-label">🪄 Guiones Profesionales:</span>
-              <button class="template-chip" data-template="don-david" style="background:rgba(34,197,94,0.18); color:#86efac; border-color:rgba(34,197,94,0.45); font-weight:700;">📖 Proverbios · Voz para Biblia Don David</button>
+              <button class="template-chip" data-template="fray-agustin" style="background:rgba(16,185,129,0.2); color:#a7f3d0; border-color:rgba(16,185,129,0.48); font-weight:700;">🕊️ Proverbios · Fray Agustín</button>
+              <button class="template-chip" data-template="don-david" style="background:rgba(34,197,94,0.16); color:#86efac; border-color:rgba(34,197,94,0.4); font-weight:700;">📖 Voz para Biblia Don David</button>
               <button class="template-chip" data-template="coco" style="background:rgba(236,72,153,0.18); color:#fbcfe8; border-color:rgba(236,72,153,0.4); font-weight:700;">🙏 Oración / Liturgia (Voz Coco)</button>
               <button class="template-chip" data-template="don-rafael" style="background:rgba(245,158,11,0.18); color:#fde68a; border-color:rgba(245,158,11,0.42); font-weight:700;">👴 Don Rafael · Voz Sabia y Cálida</button>
               <button class="template-chip" data-template="podcast">🎙️ Podcast (Isabela)</button>
@@ -227,7 +230,8 @@
                   <input type="file" id="bookTxtFileInput" accept=".txt,.md,text/plain" class="hidden" />
                   <button type="button" id="btnUploadBookTxt" class="btn-block-tool attach-ref">📂 Subir archivo de libro (.txt / .md)</button>
                   <button type="button" id="btnLoadProverbiosSample" class="btn-block-tool">📜 Cargar muestra: Proverbios (Cap. 1–3)</button>
-                  <button type="button" id="btnSelectDonDavidForBook" class="btn-block-tool real-sample">📖 Usar "Voz para Biblia Don David" (Recomendada)</button>
+                  <button type="button" id="btnSelectFrayAgustinForBook" class="btn-block-tool real-sample">🕊️ Usar "Fray Agustín · Voz Serena" (Recomendada)</button>
+                  <button type="button" id="btnSelectDonDavidForBook" class="btn-block-tool">📖 Usar "Voz para Biblia Don David"</button>
                 </div>
                 <div id="bookStatsReadout" class="book-stats-readout">
                   <span>🧩 <strong id="bookChunkCountLabel">1</strong> bloques inteligentes</span>
@@ -264,16 +268,16 @@
               <div class="speaker-block-card active-block" data-block-index="0">
                 <div class="speaker-block-header">
                   <div class="speaker-pill" id="btnChangeVoiceCard" title="Haz clic para cambiar la voz de este bloque">
-                    <img id="currentVoiceAvatar" src="https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=240&auto=format&fit=crop&q=80" alt="Voz" />
+                    <img id="currentVoiceAvatar" src="https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=240&auto=format&fit=crop&q=80" alt="Voz" />
                     <div class="speaker-pill-info">
                       <div class="speaker-pill-top">
-                        <strong id="currentVoiceName">Voz para Biblia Don David</strong>
-                        <span id="currentVoiceIdBadge" class="voice-id-code">ID: don-david-biblia</span>
+                        <strong id="currentVoiceName">Fray Agustín · Voz Serena y Templada</strong>
+                        <span id="currentVoiceIdBadge" class="voice-id-code">ID: fray-agustin</span>
                         <span id="currentVoiceAgeBadge" class="badge-pill age-badge">Mayor</span>
                         <span id="currentVoiceGenderBadge" class="badge-pill gender-badge">Masculino</span>
                         <span id="activeCloneStatusBadge" class="clone-mode-badge mode-active">🟢 Clon Real Zero-Shot Activo</span>
                       </div>
-                      <span id="currentVoiceSubtitle" class="speaker-pill-sub">Voz masculina madura y serena con gran temple · Narración Bíblica y Audiolibros</span>
+                      <span id="currentVoiceSubtitle" class="speaker-pill-sub">Hombre mayor (65-75 años) · Castellano neutro/culto, timbre barítono cálido y dicción pausada</span>
                     </div>
                     <span class="speaker-chevron">▾</span>
                   </div>
@@ -282,8 +286,8 @@
                     <button type="button" class="btn-block-tool real-sample" id="btnPreviewOriginalNoiz" title="Escuchar la grabación original o de referencia de esta voz">
                       🔊 Muestra Original
                     </button>
-                    <button type="button" class="btn-block-tool attach-ref" id="btnAttachRefActiveVoice" title="Cargar o cambiar una grabación real (.mp3/.wav) como timbre maestro de esta voz">
-                      📎 Cargar/Cambiar audio de referencia
+                    <button type="button" class="btn-block-tool attach-ref" id="btnAttachRefActiveVoice" title="Vincular mi archivo de audio de referencia (.mp3/.wav, ej. vozBiblia.mp3)">
+                      📎 Vincular mi audio de referencia (.mp3/.wav)
                     </button>
                     <button type="button" class="btn-block-tool" id="btnPreviewCurrentVoice" title="Sintetizar frase de prueba con el motor activo">
                       ▶ Probar Síntesis
@@ -346,6 +350,12 @@
               <div style="font-size:0.72rem; color:#9ea3b5; margin-top:6px;">
                 Solo se descarga una vez y queda guardado permanentemente offline en tu navegador (sin servidor ni programas externos).
               </div>
+            </div>
+
+            <!-- DISCRETE CLEAN FALLBACK NOTICE BANNER -->
+            <div id="fallbackInfoNotice" class="hidden" style="padding:10px 14px; border-radius:10px; background:rgba(59,130,246,0.12); border:1px solid rgba(59,130,246,0.32); color:#bfdbfe; font-size:0.8rem; margin-bottom:10px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
+              <span id="fallbackInfoNoticeText">ℹ️ Motor Zero-Shot externo no disponible; usando voz neuronal local calibrada (alta claridad)</span>
+              <button type="button" id="btnDismissFallbackNotice" class="btn-ghost-sm" style="padding:2px 8px; font-size:0.72rem;">✕</button>
             </div>
 
             <!-- MASTER AUDIO PLAYER & WAVEFORM VISUALIZER -->
@@ -517,6 +527,7 @@
                 <label class="inspector-label" for="dspProfileSelect">Filtro Acústico y Timbre DSP</label>
                 <select id="dspProfileSelect" class="studio-select">
                   <option value="natural">🎙️ Studio (Estudio Original)</option>
+                  <option value="fray_agustin">🕊️ Fray Agustín · Cálido y Templado (180Hz +2dB · 8.5kHz)</option>
                   <option value="biblico_david">📖 Timbre Cálido de Estudio (Voz para Biblia Don David)</option>
                   <option value="warm_elder">👴 Señor Mayor Cálido (Resonancia Pectoral Realista)</option>
                   <option value="child">🎈 Timbre Infantil (Niño / Niña)</option>
@@ -953,6 +964,7 @@
               <label>Perfil Acústico DSP</label>
               <select id="designDspProfile" class="studio-select">
                 <option value="natural">Studio Natural</option>
+                <option value="fray_agustin">🕊️ Fray Agustín · Cálido y Templado (Alta Claridad)</option>
                 <option value="biblico_david">📖 Timbre Cálido de Estudio (Voz para Biblia Don David)</option>
                 <option value="warm_elder">👴 Señor Mayor Cálido (Resonancia Pectoral)</option>
                 <option value="child">🎈 Infantil (Niño/Niña)</option>
@@ -990,13 +1002,18 @@
           <audio id="designerTestAudioPlayer" controls class="clone-ref-audio"></audio>
         </div>
 
-        <div class="designer-actions">
+        <div class="designer-actions" style="flex-wrap:wrap;">
           <button id="btnTestDesignedVoice" type="button" class="btn-secondary-action" style="flex:1;">
             ▶ Probar voz diseñada / clonada
           </button>
           <button id="btnSaveDesignedVoice" type="button" class="btn-speak-it" style="flex:1; justify-content:center;">
             💾 Guardar en "Mi voz" (IndexedDB + Firebase)
           </button>
+        </div>
+        <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:8px;">
+          <input type="file" id="importVoiceProfileInput" accept=".json,application/json" class="hidden" />
+          <button id="btnImportVoiceProfile" type="button" class="btn-ghost-sm">📥 Importar Perfil (.json)</button>
+          <button id="btnExportVoiceProfile" type="button" class="btn-ghost-sm">📤 Descargar Perfil (.json)</button>
         </div>
       </div>
     </div>
@@ -1008,6 +1025,6 @@
   <!-- Toast Notification -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=3.4"></script>
+  <script type="module" src="./app.js?v=3.5"></script>
 </body>
 </html>

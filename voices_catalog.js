@@ -502,8 +502,52 @@ function buildFullCatalog() {
           }
           catalog.push(item);
 
-          // Insert featured Senior Male Bible voice ("Voz para Biblia Don David") + ("Don Rafael · Voz Sabia y Cálida") right after Coco
+          // Insert featured Senior Male Bible voices: Fray Agustín + Voz para Biblia Don David + Don Rafael
           if (pid === 'c0750aac') {
+            const SAN_AGUSTIN_REF_TEXT = 'Las cosas de mañana en adelante, y las de ayer para atrás, las harás hoy, las has hecho hoy. ¿Qué importancia tiene que alguien no lo entienda? Que se alegre también así, y que aunque no encuentre la respuesta, prefiera encontrarte a ti a encontrar la respuesta sin encontrarte a ti. No hablaré de mi primera infancia, ¿para qué?, si de ella no queda ni rastro en mi memoria. Pero sí hablaré de mi niñez, pues aun siendo niño, experimenté miserias y engaños, ya que se me proponía como norma de buen vivir obedecer a mis preceptores, que me amonestaban para lograr sobresalir en el arte de la palabra y alcanzar así renombre mundano. Si era perezoso en aprender me pegaban, pero di por fortuna con hombres que creían en Dios. De ellos aprendí que tú, Señor, eres grande, y que aunque no te veamos, nos escuchas y vienes en nuestra ayuda.';
+
+            catalog.push({
+              id: 'fray-agustin-mayor',
+              noizVoiceId: null,
+              cloned_voice_id: null,
+              name: 'Fray Agustín · Voz Serena y Templada',
+              displayNameClean: 'Fray Agustín',
+              subtitle: 'Hombre mayor (65-75 años) · Castellano neutro/culto, timbre barítono cálido, calmado, con temple y dicción pausada ideal para libros bíblicos y reflexiones.',
+              shortName: 'es-ES-AlvaroNeural',
+              piperModelId: 'es_ES-davefx-medium',
+              piperSpeakerId: 0,
+              language: 'es',
+              locale: 'es-ES',
+              country: 'España / Castellano Culto',
+              flag: '🕊️',
+              gender: 'Masculino',
+              age: 'Mayor',
+              styles: ['Tranquilo', 'Cálido', 'Profundo', 'Suave'],
+              labels: ['Español', 'Mayor', 'Abuelo', 'Fray Agustín', 'Calmado', 'Sereno', 'Templado', 'Barítono', 'Bíblico', 'Proverbios', 'Audiolibro'],
+              scene: ['Audiolibro', 'Bíblico', 'Reflexión'],
+              emotion: ['Calma', 'Sereno'],
+              category: 'featured',
+              featuredImage: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=600&auto=format&fit=crop&q=80',
+              avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=240&auto=format&fit=crop&q=80',
+              realAudioUrl: './voces_descargadas/voz_biblia_don_david_ref.mp3',
+              fallbackAudioUrl: './voces_descargadas/voz_biblia_don_david_ref.mp3',
+              hasReferenceAudio: true,
+              isRecommendedBookVoice: true,
+              isCustom: true,
+              emotionalIntensity: 0.55,
+              sentencePauseSec: 0.45,
+              paragraphPauseSec: 0.85,
+              pitch: '+0Hz',
+              rate: '-9%',
+              dspProfile: 'fray_agustin',
+              plays: '48.9k',
+              likes: 642,
+              isRealNoiz: true,
+              voiceType: 'biblical-master',
+              refText: SAN_AGUSTIN_REF_TEXT,
+              sampleText: 'Proverbios, capítulo 1.\nLos proverbios de Salomón, hijo de David, rey de Israel: para aprender sabiduría y doctrina, para conocer razones prudentes, para recibir el consejo de prudencia, justicia, juicio y equidad. El principio de la sabiduría es el temor del Señor.'
+            });
+
             catalog.push({
               id: 'voz-biblia-don-david',
               noizVoiceId: null,
@@ -535,14 +579,14 @@ function buildFullCatalog() {
               emotionalIntensity: 0.55,
               sentencePauseSec: 0.45,
               paragraphPauseSec: 0.85,
-              pitch: '-19Hz',
+              pitch: '+0Hz',
               rate: '-9%',
               dspProfile: 'biblico_david',
               plays: '41.2k',
               likes: 589,
               isRealNoiz: true,
               voiceType: 'biblical-master',
-              refText: 'Las cosas de mañana en adelante, y las de ayer para atrás, las harás hoy, las has hecho hoy. ¿Qué importancia tiene que alguien no lo entienda? Que se alegre también así, y que aunque no encuentre la respuesta, prefiera encontrarte a ti a encontrar la respuesta sin encontrarte a ti. No hablaré de mi primera infancia, ¿para qué?, si de ella no queda ni rastro en mi memoria. Pero sí hablaré de mi niñez, pues aun siendo niño, experimenté miserias y engaños, ya que se me proponía como norma de buen vivir obedecer a mis preceptores, que me amonestaban para lograr sobresalir en el arte de la palabra y alcanzar así renombre mundano. Si era perezoso en aprender me pegaban, pero di por fortuna con hombres que creían en Dios. De ellos aprendí que tú, Señor, eres grande, y que aunque no te veamos, nos escuchas y vienes en nuestra ayuda.',
+              refText: SAN_AGUSTIN_REF_TEXT,
               sampleText: 'Proverbios, capítulo 1.\nLos proverbios de Salomón, hijo de David, rey de Israel: para aprender sabiduría y doctrina, para conocer razones prudentes, para recibir el consejo de prudencia, justicia, juicio y equidad. El principio de la sabiduría es el temor del Señor.'
             });
 
@@ -552,7 +596,7 @@ function buildFullCatalog() {
               name: 'Don Rafael · Voz Sabia y Cálida',
               displayNameClean: 'Don Rafael',
               subtitle: 'Señor mayor (65-75 años) · Timbre grave natural, cálido, pausado y resonancia pectoral realista',
-              shortName: 'es-CU-ManuelNeural',
+              shortName: 'es-ES-AlvaroNeural',
               piperModelId: 'es_ES-davefx-medium',
               piperSpeakerId: 0,
               language: 'es',
@@ -571,7 +615,7 @@ function buildFullCatalog() {
               realAudioUrl: './voces_descargadas/don_rafael_mayor_muestra.mp3',
               fallbackAudioUrl: './voces_descargadas/don_rafael_mayor_muestra.mp3',
               isRecommendedBookVoice: true,
-              pitch: '-10Hz',
+              pitch: '+0Hz',
               rate: '-9%',
               dspProfile: 'warm_elder',
               plays: '34.8k',

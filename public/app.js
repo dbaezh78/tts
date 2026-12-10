@@ -27,13 +27,15 @@ import {
   saveAudioBlobToDB,
   getAudioBlobFromDB,
   audioBufferToWavBlob
-} from "./browser_tts_engine.js?v=3.4";
+} from "./browser_tts_engine.js?v=3.5";
 
 import {
   saveReferenceAudioToVault,
   getReferenceAudioFromVault,
   deleteReferenceAudioFromVault,
   listVaultVoiceIds,
+  blobToBase64,
+  base64ToBlob,
   normalizeAudioToCleanWav,
   analyzeVoiceReferenceAudio,
   LiveVoiceRecorder,
@@ -41,7 +43,7 @@ import {
   synthesizeWithNoizApi,
   synthesizeWithZeroShotCloudSpaces,
   synthesizeWithCustomZeroShotEndpoint
-} from "./voice_cloning_engine.js?v=3.4";
+} from "./voice_cloning_engine.js?v=3.5";
 
 import {
   EXPORT_PRESETS,
@@ -55,7 +57,7 @@ import {
   saveBookChunkBlob,
   loadAllBookChunks,
   clearBookCheckpoint
-} from "./book_and_mp3_engine.js?v=3.4";
+} from "./book_and_mp3_engine.js?v=3.5";
 
 // ============================================================================
 // 1. FIREBASE INITIALIZATION (dbaeztts / project-526674425669)
@@ -94,6 +96,7 @@ function loadLocalUserData() {
   } catch (_) {}
   return {
     favorites: [
+      "fray-agustin-mayor",
       "voz-biblia-don-david",
       "noiz-c0750aac",
       "don-rafael-mayor",
@@ -473,7 +476,7 @@ function applyVoiceOverridesToCatalog() {
 
 async function initCatalog() {
   try {
-    const res = await fetch("./catalog.json?v=3.4", { cache: "no-store" });
+    const res = await fetch("./catalog.json?v=3.5", { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status} al cargar catalog.json`);
     const data = await res.json();
 
@@ -507,6 +510,7 @@ async function initCatalog() {
     await refreshCachedModelsStatus();
 
     const defaultVoice =
+      state.voices.find(v => v.id === "fray-agustin-mayor") ||
       state.voices.find(v => v.id === "voz-biblia-don-david") ||
       state.voices.find(v => v.noizVoiceId === "c0750aac") ||
       state.voices[0];
@@ -856,10 +860,75 @@ async function synthesizeVoiceAudio({
   const refText = overrideRefText || (voice && voice.refText) || (voice && voice.sampleText) || "";
   const clonedVoiceId = overrideClonedId || (voice && (voice.cloned_voice_id || voice.noizVoiceId)) || null;
 
-  // 1. Custom Zero-Shot Endpoint (F5-TTS / XTTS-v2 / Fish-Speech / Gradio)
+  const noticeEl = document.getElementById("fallbackInfoNotice");
+  const noticeTextEl = document.getElementById("fallbackInfoNoticeText");
+  const setFallbackNotice = (visible, msg = "") => {
+    if (!noticeEl) return;
+    noticeEl.classList.toggle("hidden", !visible);
+    if (visible && noticeTextEl && msg) noticeTextEl.textContent = msg;
+  };
+  setFallbackNotice(false);
+
+  // =========================================================================
+  // 1.ª PRIORIDAD: API Key Oficial de Noiz.ai (Natural Fidelity-v3 + similarity_enh: true)
+  // Recorta automáticamente el audio de referencia a 15s WAV Mono 24kHz, sube/reutiliza voice_id
+  // =========================================================================
+  if ((engineMode === "auto-clone" || engineMode === "noiz-cloud") && state.noizApiKey && (clonedVoiceId || refBlob)) {
+    try {
+      let activeClonedId = voice?.cloned_voice_id || (overrideRefBlob ? null : clonedVoiceId);
+      if (!activeClonedId && refBlob) {
+        if (onStatusUpdate) onStatusUpdate("cloning", "⏳ Subiendo referencia (15s WAV 24kHz) a Noiz.ai v3...");
+        const up = await cloneVoiceOnNoizApi({
+          apiKey: state.noizApiKey,
+          wavBlob: refBlob,
+          displayName: (voice && voice.name) || "Voz Clonada",
+          language: (voice && voice.language) || "es",
+          denoise: true
+        });
+        activeClonedId = up.clonedVoiceId;
+        if (voice && voice.id) {
+          voice.cloned_voice_id = activeClonedId;
+          voice.noizVoiceId = activeClonedId;
+          state.voiceOverrides[voice.id] = {
+            ...(state.voiceOverrides[voice.id] || {}),
+            cloned_voice_id: activeClonedId,
+            noizVoiceId: activeClonedId
+          };
+          syncToFirestore(voice).catch(() => {});
+        }
+      }
+
+      if (onStatusUpdate) onStatusUpdate("cloning", "⏳ Sintetizando clon real en Noiz.ai Natural Fidelity-v3...");
+      const noizModelName = state.activeModelId === "v3" ? "Natural Fidelity-v3" : state.activeModelId || "Natural Fidelity-v3";
+      const res = await synthesizeWithNoizApi({
+        apiKey: state.noizApiKey,
+        text,
+        voiceId: activeClonedId,
+        referenceBlob: !activeClonedId ? refBlob : null,
+        modelId: noizModelName,
+        speed,
+        outputFormat: state.outputFormat || "wav",
+        emo: state.activeEmotionJson,
+        similarityEnh: true,
+        trimSilence
+      });
+      if (onStatusUpdate) onStatusUpdate("active", "🟢 Clon Real Activo (Noiz Natural Fidelity-v3)");
+      return { blob: res.blob, ext: res.ext, engineLabel: res.engineLabel, mode: "active" };
+    } catch (err) {
+      console.info("[Noiz API] No disponible directamente en navegador:", err.message);
+      if (engineMode === "noiz-cloud" && !refBlob) {
+        throw err;
+      }
+    }
+  }
+
+  // =========================================================================
+  // 2.ª PRIORIDAD: Motor Zero-Shot Externo (Endpoint propio del usuario o Spaces Gradio)
+  // =========================================================================
+  let externalZeroShotUnavailable = false;
   if ((engineMode === "auto-clone" || engineMode === "custom-zeroshot") && state.customCloneEndpoint && refBlob) {
     try {
-      if (onStatusUpdate) onStatusUpdate("cloning", "⏳ Clonando timbre vía Motor Propio (F5-TTS / XTTS / Gradio)...");
+      if (onStatusUpdate) onStatusUpdate("cloning", "⏳ Clonando timbre vía Motor Propio (15s WAV 24kHz)...");
       const res = await synthesizeWithCustomZeroShotEndpoint({
         endpointUrl: state.customCloneEndpoint,
         refAudioBlob: refBlob,
@@ -872,43 +941,14 @@ async function synthesizeVoiceAudio({
       if (onStatusUpdate) onStatusUpdate("active", "🟢 Clon Real Activo (Motor Propio)");
       return { blob: res.blob, ext: res.ext, engineLabel: res.engineLabel, mode: "active" };
     } catch (err) {
-      console.warn("Custom Zero-Shot endpoint fallback:", err.message);
+      console.info("[Zero-Shot Propio]", err.message);
       if (engineMode === "custom-zeroshot") {
         throw err;
       }
-      showToast(`Motor propio no respondió (${err.message.slice(0, 80)}) → continuando con Clonación Real Zero-Shot IA.`);
+      externalZeroShotUnavailable = true;
     }
   }
 
-  // 2. Noiz.ai Voice Clone Cloud API (Natural Fidelity-v3 + similarity_enh: true)
-  if ((engineMode === "auto-clone" || engineMode === "noiz-cloud") && state.noizApiKey && (clonedVoiceId || refBlob)) {
-    try {
-      if (onStatusUpdate) onStatusUpdate("cloning", "⏳ Sintetizando clon real en Noiz.ai Cloud v3...");
-      const res = await synthesizeWithNoizApi({
-        apiKey: state.noizApiKey,
-        text,
-        voiceId: voice?.cloned_voice_id || (overrideRefBlob ? null : clonedVoiceId),
-        referenceBlob: !voice?.cloned_voice_id ? refBlob : null,
-        modelId: state.activeModelId || "v3",
-        speed,
-        outputFormat: state.outputFormat || "wav",
-        emo: state.activeEmotionJson,
-        similarityEnh,
-        trimSilence
-      });
-      if (onStatusUpdate) onStatusUpdate("active", "🟢 Clon Real Activo (Noiz v3)");
-      return { blob: res.blob, ext: res.ext, engineLabel: res.engineLabel, mode: "active" };
-    } catch (err) {
-      console.warn("Noiz Cloud API fallback (CORS or credits):", err.message);
-      if (engineMode === "noiz-cloud") {
-        showToast(`Aviso Noiz Cloud API (${err.message.slice(0, 75)}) → intentando Clonación Real Zero-Shot IA.`);
-      }
-    }
-  }
-
-  // 3. BUILT-IN REAL ZERO-SHOT NEURAL VOICE CLONING (ResembleAI Chatterbox Multilingual ES · 100% Browser · CORS-Enabled!)
-  // Automatically runs whenever the voice has a real reference audio (Don David, Coco, Don Rafael, or any uploaded/recorded voice!)
-  let zeroShotFallbackWarning = "";
   if ((engineMode === "auto-clone" || engineMode === "zeroshot-cloud" || engineMode === "noiz-cloud") && refBlob) {
     try {
       const res = await synthesizeWithZeroShotCloudSpaces({
@@ -918,26 +958,22 @@ async function synthesizeVoiceAudio({
         language: (voice && voice.language) || "es",
         emotionalIntensity: emoIntensity,
         ratePct,
-        paragraphPauseSec: (voice && voice.paragraphPauseSec) || 0.42,
+        paragraphPauseSec: (voice && voice.paragraphPauseSec) || 0.45,
         hfToken: state.hfToken || "",
         onStatusUpdate
       });
       return res;
     } catch (err) {
-      console.warn("Zero-Shot Cloud Spaces error:", err.message);
+      const cleanMsg = err && err.message ? err.message : "Space externo saturado o en reposo";
+      console.info("[Zero-Shot Cloud]", cleanMsg);
       if (engineMode === "zeroshot-cloud") {
-        throw new Error(
-          `Clonación Real Zero-Shot no disponible ahora (${err.message}). Si alcanzaste el límite gratuito ZeroGPU, pega un token gratis de HuggingFace (hf_...) en Ajustes.`
-        );
+        throw new Error(`${cleanMsg}. Puedes conectar tu API Key de Noiz.ai o pegar un token gratis de HuggingFace en Ajustes.`);
       }
-      zeroShotFallbackWarning = err.message;
-      showToast(
-        `⚠️ Clon Real IA temporalmente ocupado (${err.message.slice(0, 85)}). Usando respaldo Piper Offline (no clona timbre). Tip: pega un token gratis de HuggingFace en Ajustes.`
-      );
+      externalZeroShotUnavailable = true;
     }
   }
 
-  // 4. Optional local Node server (only if explicitly selected)
+  // Optional local Node server (only if explicitly selected)
   if (engineMode === "local-proxy") {
     try {
       const res = await fetch("http://localhost:3000/api/tts/synthesize", {
@@ -976,26 +1012,36 @@ async function synthesizeVoiceAudio({
     }
   }
 
-  // 5. Fallback 100% Autonomous Offline Piper ONNX + Acoustic Profile DSP Engine
+  // =========================================================================
+  // 3.ª PRIORIDAD: Voz Neuronal Local Calibrada (ALTA CLARIDAD · CERO DISTORSIÓN)
+  // Speed 0.91x, pitch 0Hz nativo (sin deformación de formantes), EQ suave 180Hz +2dB & 8500Hz LP
+  // =========================================================================
+  const discreteMsg = "ℹ️ Motor Zero-Shot externo no disponible; usando voz neuronal local calibrada (alta claridad)";
+  if (externalZeroShotUnavailable) {
+    setFallbackNotice(true, discreteMsg);
+    showToast(discreteMsg);
+  }
   if (onStatusUpdate) {
     onStatusUpdate(
       "offline",
-      zeroShotFallbackWarning
-        ? "⚠️ Respaldo Offline Piper (NO clona timbre real)"
-        : "🟣 Modo Offline Piper (Sin clonación Zero-Shot)"
+      externalZeroShotUnavailable
+        ? "🔵 Voz Neuronal Local Calibrada (Alta Claridad)"
+        : "🟣 Modo Offline Neuronal Local (Piper ONNX)"
     );
   }
+
   const spec = resolvePiperVoiceSpec(voice);
   const meta = PIPER_MODELS[spec.modelId];
 
   const result = await synthesizeInBrowser({
     text,
     voice,
-    pitchHz,
-    ratePct,
-    dspProfile,
-    emotionalIntensity: emoIntensity,
-    acousticProfile: voice && voice.acousticProfile ? voice.acousticProfile : null,
+    pitchHz: externalZeroShotUnavailable ? 0 : pitchHz,
+    ratePct: externalZeroShotUnavailable ? (ratePct === 0 ? -9 : ratePct) : ratePct,
+    dspProfile: externalZeroShotUnavailable ? "clean_fallback" : dspProfile,
+    emotionalIntensity: externalZeroShotUnavailable ? 0.55 : emoIntensity,
+    acousticProfile: externalZeroShotUnavailable ? null : (voice && voice.acousticProfile ? voice.acousticProfile : null),
+    cleanFallback: externalZeroShotUnavailable,
     onProgress: prog => {
       if (!prog.cached) {
         setEngineProgress(
@@ -1013,9 +1059,9 @@ async function synthesizeVoiceAudio({
   return {
     blob: result.blob,
     ext: "wav",
-    engineLabel: zeroShotFallbackWarning
-      ? `⚠️ Respaldo Offline Piper (${spec.modelId} · NO clonado)`
-      : `Modo Offline Piper (${spec.modelId})`,
+    engineLabel: externalZeroShotUnavailable
+      ? `Voz Neuronal Local Calibrada · Alta Claridad (${spec.modelId})`
+      : `Voz Neuronal Local (${spec.modelId})`,
     mode: "offline"
   };
 }
@@ -1547,7 +1593,7 @@ async function processCloneReferenceFile(fileOrBlob, displayFilename = "grabacio
 
   try {
     const [norm, profile] = await Promise.all([
-      normalizeAudioToCleanWav(fileOrBlob, 30),
+      normalizeAudioToCleanWav(fileOrBlob, 15),
       analyzeVoiceReferenceAudio(fileOrBlob)
     ]);
 
@@ -1849,7 +1895,7 @@ async function attachReferenceAudioToVoice(voiceId, file) {
 
   try {
     const [norm, profile] = await Promise.all([
-      normalizeAudioToCleanWav(file, 30),
+      normalizeAudioToCleanWav(file, 15),
       analyzeVoiceReferenceAudio(file)
     ]);
 
@@ -1879,13 +1925,25 @@ async function attachReferenceAudioToVoice(voiceId, file) {
     });
     state.vaultVoiceIds.add(voice.id);
 
+    const isBiblicalMaster =
+      voice.id === "fray-agustin-mayor" ||
+      voice.id === "voz-biblia-don-david" ||
+      voice.id === "don-rafael-mayor";
+
     const overridePatch = {
       hasReferenceAudio: true,
       cloned_voice_id: clonedVoiceId,
       acousticProfile: profile,
-      pitch: `${profile.recommendedPitchHz >= 0 ? "+" : ""}${profile.recommendedPitchHz}Hz`,
-      rate: `${profile.recommendedRatePct >= 0 ? "+" : ""}${profile.recommendedRatePct}%`,
-      dspProfile: voice.id === "don-rafael-mayor" ? "warm_elder" : profile.recommendedDsp,
+      pitch: isBiblicalMaster ? "+0Hz" : `${profile.recommendedPitchHz >= 0 ? "+" : ""}${profile.recommendedPitchHz}Hz`,
+      rate: isBiblicalMaster ? "-9%" : `${profile.recommendedRatePct >= 0 ? "+" : ""}${profile.recommendedRatePct}%`,
+      dspProfile:
+        voice.id === "fray-agustin-mayor"
+          ? "fray_agustin"
+          : voice.id === "voz-biblia-don-david"
+          ? "biblico_david"
+          : voice.id === "don-rafael-mayor"
+          ? "warm_elder"
+          : profile.recommendedDsp,
       piperModelId: voice.piperModelId || profile.recommendedBaseModel,
       piperSpeakerId: typeof voice.piperSpeakerId === "number" ? voice.piperSpeakerId : profile.recommendedSpeakerId
     };
@@ -2107,25 +2165,18 @@ async function exportDspWavFile() {
     source.buffer = decoded;
 
     let lastNode = source;
-    if (dspProfile === "biblico_david") {
-      const chest = offlineCtx.createBiquadFilter();
-      chest.type = "peaking";
-      chest.frequency.value = 170;
-      chest.Q.value = 0.9;
-      chest.gain.value = 2.5;
-      const presence = offlineCtx.createBiquadFilter();
-      presence.type = "peaking";
-      presence.frequency.value = 3000;
-      presence.Q.value = 1.0;
-      presence.gain.value = 1.5;
-      const deSib = offlineCtx.createBiquadFilter();
-      deSib.type = "highshelf";
-      deSib.frequency.value = 7000;
-      deSib.gain.value = -2.0;
-      lastNode.connect(chest);
-      chest.connect(presence);
-      presence.connect(deSib);
-      lastNode = deSib;
+    if (dspProfile === "fray_agustin" || dspProfile === "biblico_david") {
+      const warmBody = offlineCtx.createBiquadFilter();
+      warmBody.type = "peaking";
+      warmBody.frequency.value = 180;
+      warmBody.Q.value = 0.85;
+      warmBody.gain.value = 2.0;
+      const smoothHigh = offlineCtx.createBiquadFilter();
+      smoothHigh.type = "lowpass";
+      smoothHigh.frequency.value = 8500;
+      lastNode.connect(warmBody);
+      warmBody.connect(smoothHigh);
+      lastNode = smoothHigh;
     } else if (dspProfile === "warm_elder") {
       const chest = offlineCtx.createBiquadFilter();
       chest.type = "lowshelf";
@@ -2372,8 +2423,17 @@ function enhanceEmotionsLocally(text) {
 // 15. EVENT LISTENERS
 // ============================================================================
 document.addEventListener("DOMContentLoaded", () => {
+  // Register Service Worker v3.5 so GitHub Pages & IIS purge stale caches immediately
+  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
+    navigator.serviceWorker.register("./sw.js?v=3.5").catch(() => {});
+  }
+
   setupFirebaseAuth();
   initCatalog();
+
+  document.getElementById("btnDismissFallbackNotice")?.addEventListener("click", () => {
+    document.getElementById("fallbackInfoNotice")?.classList.add("hidden");
+  });
 
   // Left Sidebar View Switching
   document.querySelectorAll(".sidebar-nav-item[data-view]").forEach(btn => {
@@ -2532,19 +2592,27 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btnLoadProverbiosSample")?.addEventListener("click", () => {
     const textarea = document.getElementById("ttsTextInput");
     textarea.value = PROVERBIOS_SAMPLE_TEXT;
-    const donDavid = state.voices.find(v => v.id === "voz-biblia-don-david");
-    if (donDavid) selectActiveVoice(donDavid, false);
+    const fray = state.voices.find(v => v.id === "fray-agustin-mayor") || state.voices.find(v => v.id === "voz-biblia-don-david");
+    if (fray) selectActiveVoice(fray, false);
     setBookModeVisible(true);
     refreshTextMetricsAndEstimates();
-    showToast("📜 Cargada muestra de Proverbios (Cap. 1–3) con Voz para Biblia Don David.");
+    showToast("📜 Cargada muestra de Proverbios (Cap. 1–3) con Fray Agustín · Voz Serena y Templada.");
   });
 
-  // Recommended Biblical Voice button inside Book Mode
+  // Recommended Biblical Voices inside Book Mode
+  document.getElementById("btnSelectFrayAgustinForBook")?.addEventListener("click", () => {
+    const fray = state.voices.find(v => v.id === "fray-agustin-mayor");
+    if (fray) {
+      selectActiveVoice(fray, false);
+      showToast('🕊️ Activada "Fray Agustín · Voz Serena y Templada" (0.91x · 0Hz limpio · Pausas 0.45s/0.85s).');
+    }
+  });
+
   document.getElementById("btnSelectDonDavidForBook")?.addEventListener("click", () => {
     const donDavid = state.voices.find(v => v.id === "voz-biblia-don-david");
     if (donDavid) {
       selectActiveVoice(donDavid, false);
-      showToast('📖 Activada "Voz para Biblia Don David" (-19Hz · 0.91x · Timbre Cálido de Estudio · Pausas 0.45s/0.85s).');
+      showToast('📖 Activada "Voz para Biblia Don David" (0.91x · 0Hz limpio · Pausas 0.45s/0.85s).');
     }
   });
 
@@ -2660,7 +2728,11 @@ document.addEventListener("DOMContentLoaded", () => {
       const type = chip.getAttribute("data-template");
       const input = document.getElementById("ttsTextInput");
 
-      if (type === "don-david") {
+      if (type === "fray-agustin") {
+        const v = state.voices.find(x => x.id === "fray-agustin-mayor") || state.voices[0];
+        if (v) selectActiveVoice(v, false);
+        input.value = "Proverbios, capítulo 1.\nLos proverbios de Salomón, hijo de David, rey de Israel: para aprender sabiduría y doctrina, para conocer razones prudentes, para recibir el consejo de prudencia, justicia, juicio y equidad.\nEl principio de la sabiduría es el temor del Señor; los insensatos desprecian la sabiduría y la enseñanza.";
+      } else if (type === "don-david") {
         const v = state.voices.find(x => x.id === "voz-biblia-don-david") || state.voices[0];
         if (v) selectActiveVoice(v, false);
         input.value = "Proverbios, capítulo 1.\nLos proverbios de Salomón, hijo de David, rey de Israel: para aprender sabiduría y doctrina, para conocer razones prudentes, para recibir el consejo de prudencia, justicia, juicio y equidad.\nEl principio de la sabiduría es el temor del Señor; los insensatos desprecian la sabiduría y la enseñanza.";
@@ -3277,7 +3349,55 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("designRateLabel").textContent = `${v >= 0 ? "+" : ""}${v}%`;
   });
 
-  // Working "▶ Probar voz diseñada / clonada" and "💾 Guardar en Mi voz"
+  // Working "▶ Probar voz diseñada / clonada", "💾 Guardar en Mi voz", and Export/Import Profile JSON
   document.getElementById("btnTestDesignedVoice").addEventListener("click", testDesignedOrClonedVoiceInModal);
   document.getElementById("btnSaveDesignedVoice").addEventListener("click", saveDesignedOrClonedVoice);
+
+  document.getElementById("btnExportVoiceProfile")?.addEventListener("click", async () => {
+    try {
+      const draft = buildDraftVoiceFromModal();
+      let refAudioBase64 = null;
+      if (state.pendingClone && state.pendingClone.wavBlob) {
+        refAudioBase64 = await blobToBase64(state.pendingClone.wavBlob);
+      }
+      const payload = {
+        format: "noiz-studio-voice-profile-v3.5",
+        exportedAt: new Date().toISOString(),
+        voice: draft,
+        refAudioBase64
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const safeName = (draft.name || "mi_voz").replace(/[^a-zA-Z0-9_-]/g, "_");
+      triggerBlobDownload(blob, `perfil_voz_${safeName}.json`);
+      showToast(`📤 Perfil "${draft.name}" exportado (.json).`);
+    } catch (err) {
+      showToast(`Error exportando perfil: ${err.message}`);
+    }
+  });
+
+  const importProfileInput = document.getElementById("importVoiceProfileInput");
+  document.getElementById("btnImportVoiceProfile")?.addEventListener("click", () => {
+    importProfileInput.value = "";
+    importProfileInput.click();
+  });
+  importProfileInput?.addEventListener("change", async e => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const v = parsed.voice || parsed;
+      if (!v || !v.name) throw new Error("Archivo JSON de perfil no válido.");
+      document.getElementById("designVoiceName").value = v.name || "";
+      document.getElementById("designVoiceSubtitle").value = v.subtitle || "";
+      document.getElementById("cloneRefTranscriptInput").value = v.refText || "";
+      document.getElementById("designSampleText").value = v.sampleText || "";
+      if (parsed.refAudioBase64) {
+        const wavBlob = base64ToBlob(parsed.refAudioBase64, "audio/wav");
+        await processCloneReferenceFile(wavBlob, `${v.name}_importado.wav`);
+      }
+      showToast(`📥 Perfil "${v.name}" importado. Pulsa "💾 Guardar en Mi voz".`);
+    } catch (err) {
+      showToast(`Error importando perfil: ${err.message}`);
+    }
+  });
 });

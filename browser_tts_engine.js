@@ -157,8 +157,13 @@ export function resolvePiperVoiceSpec(voice) {
   }
 
   // Specific iconic voices mapping for maximum variety & accuracy
-  if (voice.id === "voz-biblia-don-david" || name.includes("don david")) {
-    return { modelId: "es_ES-davefx-medium", speakerId: 0 }; // Mature serene Spanish baritone
+  if (
+    voice.id === "fray-agustin-mayor" ||
+    name.includes("fray agust") ||
+    voice.id === "voz-biblia-don-david" ||
+    name.includes("don david")
+  ) {
+    return { modelId: "es_ES-davefx-medium", speakerId: 0 }; // Clean mature Spanish baritone
   }
   if (voice.id === "don-rafael-mayor" || name.includes("don rafael")) {
     return { modelId: "es_ES-davefx-medium", speakerId: 0 }; // Rich warm senior male timbre
@@ -430,6 +435,7 @@ export async function synthesizeInBrowser({
   acousticProfile = null,
   sentencePauseSec = null,
   paragraphPauseSec = null,
+  cleanFallback = false,
   onProgress
 }) {
   const cleanText = preprocessExpressiveText(text);
@@ -439,7 +445,10 @@ export async function synthesizeInBrowser({
   const { session, config } = await getOrCreateSession(spec.modelId, onProgress);
 
   const sampleRate = config.audio.sample_rate || 22050;
-  const isBiblical = dspProfile === "biblico_david" || (voice && voice.id === "voz-biblia-don-david");
+  const isBiblical =
+    dspProfile === "fray_agustin" ||
+    dspProfile === "biblico_david" ||
+    (voice && (voice.id === "fray-agustin-mayor" || voice.id === "voz-biblia-don-david"));
   const effSentencePause = typeof sentencePauseSec === "number"
     ? sentencePauseSec
     : (voice && voice.sentencePauseSec) || (isBiblical ? 0.45 : 0.18);
@@ -453,17 +462,29 @@ export async function synthesizeInBrowser({
     .map(p => preprocessExpressiveText(p))
     .filter(Boolean);
 
-  // Convert pitchHz (-45 to +55) to semitone playback factor
-  const semitones = Math.max(-6, Math.min(7, pitchHz / 7.5));
-  const pitchFactor = Math.pow(2, semitones / 12);
+  // NO AGGRESSIVE PITCH-SHIFTING OR FORMANT DISTORTION ON CLEAN FALLBACK / BIBLICAL VOICES!
+  // Native 0Hz (1.0) or at most subtle -5% (0.95) prevents metallic/robotic tape-slowdown distortion.
+  let pitchFactor = 1.0;
+  if (cleanFallback) {
+    // Pure crystal-clear native pitch (0Hz) — zero formant distortion!
+    pitchFactor = 1.0;
+  } else if (isBiblical || dspProfile === "warm_elder") {
+    const gentleSemitones = Math.max(-0.85, Math.min(0.85, pitchHz / 22));
+    pitchFactor = Math.max(0.95, Math.min(1.05, Math.pow(2, gentleSemitones / 12)));
+  } else {
+    const semitones = Math.max(-5, Math.min(6, pitchHz / 8.5));
+    pitchFactor = Math.pow(2, semitones / 12);
+  }
 
-  // User speed multiplier (0.6x to 1.5x)
-  const userSpeed = Math.max(0.6, Math.min(1.5, 1 + ratePct / 100));
+  // User speed multiplier (clean native pacing via Piper length_scale — 0.91x default for serene biblical narration!)
+  const effectiveRatePct = cleanFallback && ratePct === 0 ? -9 : ratePct;
+  const userSpeed = Math.max(0.65, Math.min(1.5, 1 + effectiveRatePct / 100));
   const baseLengthScale = config.inference.length_scale || 1.0;
   const effectiveLengthScale = (baseLengthScale / userSpeed) * pitchFactor;
 
   const baseNoiseScale = config.inference.noise_scale || 0.667;
-  const effectiveNoiseScale = baseNoiseScale * (0.7 + emotionalIntensity * 0.5);
+  const clampedEmo = cleanFallback || isBiblical ? Math.min(0.65, emotionalIntensity) : emotionalIntensity;
+  const effectiveNoiseScale = baseNoiseScale * (0.78 + clampedEmo * 0.35);
   const noiseW = config.inference.noise_w || 0.8;
 
   const pcmChunks = [];
@@ -508,13 +529,13 @@ export async function synthesizeInBrowser({
     offset += chunk.length;
   }
 
-  // Process through Web Audio OfflineAudioContext for pitch/formant shift + DSP filtering
+  // Process through Web Audio OfflineAudioContext with clean mastering EQ (no distortion!)
   const renderedBuffer = await applyAcousticDsp(
     mergedPcm,
     sampleRate,
     pitchFactor,
-    dspProfile,
-    acousticProfile || (voice && voice.acousticProfile) || null
+    cleanFallback ? "clean_fallback" : dspProfile,
+    cleanFallback ? null : (acousticProfile || (voice && voice.acousticProfile) || null)
   );
   const wavBlob = audioBufferToWavBlob(renderedBuffer);
 
@@ -585,58 +606,45 @@ async function applyAcousticDsp(pcmFloat32, sampleRate, pitchFactor, dspProfile,
   source.buffer = inputBuffer;
   source.playbackRate.value = pitchFactor;
 
-  // Master compressor to make voice sound broadcast-ready & clear
+  // Gentle studio mastering compressor to keep voice smooth, broadcast-ready & distortion-free
   const compressor = offlineCtx.createDynamicsCompressor();
-  compressor.threshold.value = -16;
-  compressor.knee.value = 18;
-  compressor.ratio.value = 4;
-  compressor.attack.value = 0.005;
-  compressor.release.value = 0.15;
+  compressor.threshold.value = -18;
+  compressor.knee.value = 20;
+  compressor.ratio.value = 2.6;
+  compressor.attack.value = 0.008;
+  compressor.release.value = 0.18;
 
   let lastNode = source;
 
-  // Specialized studio chain for "Voz para Biblia Don David" (Timbre Cálido de Estudio: 120-220Hz +2.5dB, 2.5-3.5kHz +1.5dB, >7kHz -2dB)
-  if (dspProfile === "biblico_david") {
-    const chestWarmth = offlineCtx.createBiquadFilter();
-    chestWarmth.type = "peaking";
-    chestWarmth.frequency.value = 170;
-    chestWarmth.Q.value = 0.9;
-    chestWarmth.gain.value = 2.5;
+  // Clean high-clarity studio EQ (180Hz +2dB warm body + smooth 8500Hz lowpass — zero metallic/robotic artifacts!)
+  if (dspProfile === "clean_fallback" || dspProfile === "fray_agustin" || dspProfile === "biblico_david") {
+    const warmBody = offlineCtx.createBiquadFilter();
+    warmBody.type = "peaking";
+    warmBody.frequency.value = 180;
+    warmBody.Q.value = 0.85;
+    warmBody.gain.value = 2.0;
 
-    const vocalPresence = offlineCtx.createBiquadFilter();
-    vocalPresence.type = "peaking";
-    vocalPresence.frequency.value = 3000;
-    vocalPresence.Q.value = 1.0;
-    vocalPresence.gain.value = 1.5;
+    const smoothHigh = offlineCtx.createBiquadFilter();
+    smoothHigh.type = "lowpass";
+    smoothHigh.frequency.value = 8500;
+    smoothHigh.Q.value = 0.707;
 
-    const deSibilance = offlineCtx.createBiquadFilter();
-    deSibilance.type = "highshelf";
-    deSibilance.frequency.value = 7000;
-    deSibilance.gain.value = -2.0;
-
-    lastNode.connect(chestWarmth);
-    chestWarmth.connect(vocalPresence);
-    vocalPresence.connect(deSibilance);
-    lastNode = deSibilance;
+    lastNode.connect(warmBody);
+    warmBody.connect(smoothHigh);
+    lastNode = smoothHigh;
   } else if (dspProfile === "warm_elder") {
     const chestResonance = offlineCtx.createBiquadFilter();
-    chestResonance.type = "lowshelf";
-    chestResonance.frequency.value = 165;
-    chestResonance.gain.value = 5.2;
-
-    const dictionClarity = offlineCtx.createBiquadFilter();
-    dictionClarity.type = "peaking";
-    dictionClarity.frequency.value = 2150;
-    dictionClarity.Q.value = 1.1;
-    dictionClarity.gain.value = 2.6;
+    chestResonance.type = "peaking";
+    chestResonance.frequency.value = 180;
+    chestResonance.Q.value = 0.9;
+    chestResonance.gain.value = 2.5;
 
     const silkyWarmth = offlineCtx.createBiquadFilter();
     silkyWarmth.type = "lowpass";
-    silkyWarmth.frequency.value = 6400;
+    silkyWarmth.frequency.value = 8200;
 
     lastNode.connect(chestResonance);
-    chestResonance.connect(dictionClarity);
-    dictionClarity.connect(silkyWarmth);
+    chestResonance.connect(silkyWarmth);
     lastNode = silkyWarmth;
   } else {
     const eq = offlineCtx.createBiquadFilter();
@@ -675,8 +683,14 @@ async function applyAcousticDsp(pcmFloat32, sampleRate, pitchFactor, dspProfile,
     lastNode = eq;
   }
 
-  // If this voice has a real measured Acoustic Profile (from uploaded/recorded reference audio), apply formant warmth + presence matching
-  if (acousticProfile && typeof acousticProfile.formantWarmthGain === "number") {
+  // Only apply subtle acoustic profile EQ on non-clean-fallback / non-biblical profiles to avoid filter stacking
+  if (
+    acousticProfile &&
+    typeof acousticProfile.formantWarmthGain === "number" &&
+    dspProfile !== "clean_fallback" &&
+    dspProfile !== "fray_agustin" &&
+    dspProfile !== "biblico_david"
+  ) {
     const profileLow = offlineCtx.createBiquadFilter();
     profileLow.type = "lowshelf";
     profileLow.frequency.value = 210;
@@ -833,8 +847,8 @@ export function speakInstantBrowserVoice({ text, voice, pitchHz = 0, ratePct = 0
 
   // Prefer Microsoft Online Natural Neural voices (built into Edge!) or best Spanish voice matching gender
   const candidates = allVoices.filter(v => v.lang.toLowerCase().startsWith(langPrefix));
-  const femaleHints = ["helena", "laura", "sabina", "elvira", "dalia", "salome", "elena", "ximena", "paloma", "catalina", "sofia", "maria", "natural"];
-  const maleHints = ["pablo", "raul", "alvaro", "jorge", "tomas", "gonzalo", "mateo", "sebastian", "alonso", "carlos", "andres"];
+  const femaleHints = ["elvira", "helena", "laura", "sabina", "dalia", "salome", "elena", "ximena", "paloma", "catalina", "sofia", "maria", "natural"];
+  const maleHints = ["alvaro", "pablo", "raul", "jorge", "tomas", "gonzalo", "mateo", "sebastian", "alonso", "carlos", "andres"];
 
   let chosen = candidates.find(v => {
     const n = v.name.toLowerCase();

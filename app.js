@@ -27,7 +27,7 @@ import {
   saveAudioBlobToDB,
   getAudioBlobFromDB,
   audioBufferToWavBlob
-} from "./browser_tts_engine.js?v=3.3";
+} from "./browser_tts_engine.js?v=3.4";
 
 import {
   saveReferenceAudioToVault,
@@ -39,8 +39,9 @@ import {
   LiveVoiceRecorder,
   cloneVoiceOnNoizApi,
   synthesizeWithNoizApi,
+  synthesizeWithZeroShotCloudSpaces,
   synthesizeWithCustomZeroShotEndpoint
-} from "./voice_cloning_engine.js?v=3.3";
+} from "./voice_cloning_engine.js?v=3.4";
 
 import {
   EXPORT_PRESETS,
@@ -54,7 +55,7 @@ import {
   saveBookChunkBlob,
   loadAllBookChunks,
   clearBookCheckpoint
-} from "./book_and_mp3_engine.js?v=3.3";
+} from "./book_and_mp3_engine.js?v=3.4";
 
 // ============================================================================
 // 1. FIREBASE INITIALIZATION (dbaeztts / project-526674425669)
@@ -104,6 +105,7 @@ function loadLocalUserData() {
     voiceOverrides: {}, // voiceId -> { hasReferenceAudio, cloned_voice_id, refText, acousticProfile, pitch, rate, dspProfile }
     history: [],
     noizApiKey: "",
+    hfToken: "",
     customCloneEndpoint: "",
     exportPreset: "mp3-64"
   };
@@ -127,6 +129,7 @@ function saveLocalUserData() {
         hasBlobInDB: Boolean(h.hasBlobInDB)
       })),
       noizApiKey: state.noizApiKey || "",
+      hfToken: state.hfToken || "",
       customCloneEndpoint: state.customCloneEndpoint || "",
       exportPreset: state.exportPreset || "mp3-64"
     };
@@ -147,6 +150,7 @@ const state = {
   history: [],
   blobUrlMap: new Map(),
   noizApiKey: "",
+  hfToken: "",
   customCloneEndpoint: "",
   selectedVoice: null,
   activeModelId: "v3",
@@ -225,17 +229,28 @@ function updateCloneStatusBadge(badgeEl, mode, customLabel = "") {
   }
 }
 
-function computeVoiceCloneMode(voice) {
-  const hasRealRef = Boolean(
-    voice &&
-      (voice.hasReferenceAudio ||
-        voice.cloned_voice_id ||
-        state.vaultVoiceIds.has(voice.id))
+function voiceHasLocalReferenceAudio(voice) {
+  if (!voice) return false;
+  return Boolean(
+    voice.hasReferenceAudio ||
+      state.vaultVoiceIds.has(voice.id) ||
+      (voice.realAudioUrl && (voice.realAudioUrl.startsWith("./") || voice.realAudioUrl.startsWith("/")))
   );
+}
+
+function computeVoiceCloneMode(voice) {
+  const engineMode = document.getElementById("engineModeSelect")?.value || "auto-clone";
+  const hasRealRef = voiceHasLocalReferenceAudio(voice);
   const hasCustomUrl = Boolean(state.customCloneEndpoint && state.customCloneEndpoint.trim());
   const hasNoizKey = Boolean(state.noizApiKey && state.noizApiKey.trim());
 
-  if ((hasCustomUrl && (hasRealRef || (voice && voice.realAudioUrl))) || (hasNoizKey && (voice?.cloned_voice_id || voice?.noizVoiceId || hasRealRef))) {
+  if (engineMode === "browser-onnx" || engineMode === "browser-instant") {
+    return "offline";
+  }
+  if ((engineMode === "auto-clone" || engineMode === "zeroshot-cloud") && hasRealRef) {
+    return "active";
+  }
+  if ((hasCustomUrl && hasRealRef) || (hasNoizKey && (voice?.cloned_voice_id || voice?.noizVoiceId || hasRealRef))) {
     return "active";
   }
   return "offline";
@@ -244,22 +259,29 @@ function computeVoiceCloneMode(voice) {
 function refreshActiveVoiceCloneBadge() {
   const studioBadge = document.getElementById("activeCloneStatusBadge");
   const clonerBadge = document.getElementById("clonerModeStatusBadge");
+  const engineMode = document.getElementById("engineModeSelect")?.value || "auto-clone";
+  const hasRealRef = voiceHasLocalReferenceAudio(state.selectedVoice);
   const studioMode = computeVoiceCloneMode(state.selectedVoice);
-  updateCloneStatusBadge(
-    studioBadge,
-    studioMode,
-    studioMode === "active"
-      ? "🟢 Usando clon neuronal activo"
-      : state.selectedVoice && (state.selectedVoice.hasReferenceAudio || state.vaultVoiceIds.has(state.selectedVoice.id))
-      ? "🟣 Modo Offline DSP (Perfil Acústico Real)"
-      : "🟣 Modo Offline DSP"
-  );
 
-  const clonerHasApi = Boolean(state.customCloneEndpoint || state.noizApiKey);
+  let studioLabel = "🟣 Modo Offline Piper (Sin audio de referencia)";
+  if (studioMode === "active") {
+    studioLabel = state.customCloneEndpoint
+      ? "🟢 Clon Real Activo (Motor Propio)"
+      : state.noizApiKey
+      ? "🟢 Clon Real Activo (Noiz v3 / Chatterbox ES)"
+      : "🟢 Clon Real Zero-Shot Activo (Chatterbox ES IA)";
+  } else if (engineMode === "browser-onnx" && hasRealRef) {
+    studioLabel = "🟣 Modo Offline Piper (NO clona timbre real)";
+  }
+
+  updateCloneStatusBadge(studioBadge, studioMode, studioLabel);
+
   updateCloneStatusBadge(
     clonerBadge,
-    clonerHasApi ? "active" : "offline",
-    clonerHasApi ? "🟢 Usando clon neuronal activo" : "🟣 Modo Offline DSP"
+    "active",
+    state.customCloneEndpoint
+      ? "🟢 Clon Real Activo (Motor Propio)"
+      : "🟢 Clon Real Zero-Shot IA Activo (Chatterbox ES)"
   );
 }
 
@@ -451,7 +473,7 @@ function applyVoiceOverridesToCatalog() {
 
 async function initCatalog() {
   try {
-    const res = await fetch("./catalog.json?v=3.3", { cache: "no-store" });
+    const res = await fetch("./catalog.json?v=3.4", { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status} al cargar catalog.json`);
     const data = await res.json();
 
@@ -461,6 +483,7 @@ async function initCatalog() {
     state.voiceOverrides = localUD.voiceOverrides || {};
     state.history = localUD.history || [];
     state.noizApiKey = localUD.noizApiKey || "";
+    state.hfToken = localUD.hfToken || "";
     state.customCloneEndpoint = localUD.customCloneEndpoint || "";
     state.exportPreset = localUD.exportPreset || "mp3-64";
     state.outputFormat = (EXPORT_PRESETS[state.exportPreset] || EXPORT_PRESETS["mp3-64"]).ext;
@@ -472,6 +495,7 @@ async function initCatalog() {
     state.vaultVoiceIds = new Set(vaultIds);
 
     updateApiKeyBadge();
+    updateHfTokenUI();
     updateCustomEndpointUI();
 
     const catalogVoices = data.voices || [];
@@ -532,6 +556,21 @@ function updateApiKeyBadge() {
   }
 }
 
+function updateHfTokenUI() {
+  const input = document.getElementById("hfTokenInput");
+  const badge = document.getElementById("hfTokenBadge");
+  if (input) input.value = state.hfToken || "";
+  if (badge) {
+    if (state.hfToken && state.hfToken.trim()) {
+      badge.textContent = "Conectado ✓";
+      badge.classList.add("connected");
+    } else {
+      badge.textContent = "Opcional";
+      badge.classList.remove("connected");
+    }
+  }
+}
+
 function updateCustomEndpointUI() {
   const input = document.getElementById("customCloneEndpointInput");
   const badge = document.getElementById("customEndpointBadge");
@@ -580,9 +619,9 @@ function selectActiveVoice(voice, closeAfter = true) {
   document.getElementById("inspectorVoiceName").textContent = voice.name;
   document.getElementById("inspectorVoiceTags").textContent = `${voice.age} · ${voice.gender} · ${(voice.styles || []).join(", ")}`;
 
-  const hasRef = Boolean(voice.hasReferenceAudio || state.vaultVoiceIds.has(voice.id));
+  const hasRef = voiceHasLocalReferenceAudio(voice);
   document.getElementById("activeSpeakerEngineLabel").textContent = hasRef
-    ? `🧬 Audio de Referencia Activo (${voice.acousticProfile ? `F0: ${voice.acousticProfile.f0Hz}Hz` : "Listo para Clonación"})`
+    ? `🧬 Clon Real Zero-Shot Activo (Chatterbox ES · Referencia Real Lista)`
     : `🧠 Motor Autónomo: ${piperMeta ? piperMeta.name : spec.modelId}${spec.speakerId ? " (F)" : ""}`;
 
   const hz = parseHz(voice.pitch);
@@ -820,23 +859,24 @@ async function synthesizeVoiceAudio({
   // 1. Custom Zero-Shot Endpoint (F5-TTS / XTTS-v2 / Fish-Speech / Gradio)
   if ((engineMode === "auto-clone" || engineMode === "custom-zeroshot") && state.customCloneEndpoint && refBlob) {
     try {
-      if (onStatusUpdate) onStatusUpdate("cloning", "⏳ Clonando timbre vía Motor Propio (F5-TTS / XTTS)...");
+      if (onStatusUpdate) onStatusUpdate("cloning", "⏳ Clonando timbre vía Motor Propio (F5-TTS / XTTS / Gradio)...");
       const res = await synthesizeWithCustomZeroShotEndpoint({
         endpointUrl: state.customCloneEndpoint,
         refAudioBlob: refBlob,
         refText,
         targetText: text,
         speed,
-        language: (voice && voice.language) || "es"
+        language: (voice && voice.language) || "es",
+        hfToken: state.hfToken || ""
       });
-      if (onStatusUpdate) onStatusUpdate("active", "🟢 Usando clon neuronal activo");
+      if (onStatusUpdate) onStatusUpdate("active", "🟢 Clon Real Activo (Motor Propio)");
       return { blob: res.blob, ext: res.ext, engineLabel: res.engineLabel, mode: "active" };
     } catch (err) {
       console.warn("Custom Zero-Shot endpoint fallback:", err.message);
       if (engineMode === "custom-zeroshot") {
         throw err;
       }
-      showToast(`Motor propio no respondió (${err.message.slice(0, 80)}) → continuando con respaldo automático.`);
+      showToast(`Motor propio no respondió (${err.message.slice(0, 80)}) → continuando con Clonación Real Zero-Shot IA.`);
     }
   }
 
@@ -856,17 +896,48 @@ async function synthesizeVoiceAudio({
         similarityEnh,
         trimSilence
       });
-      if (onStatusUpdate) onStatusUpdate("active", "🟢 Usando clon neuronal activo (Noiz v3)");
+      if (onStatusUpdate) onStatusUpdate("active", "🟢 Clon Real Activo (Noiz v3)");
       return { blob: res.blob, ext: res.ext, engineLabel: res.engineLabel, mode: "active" };
     } catch (err) {
       console.warn("Noiz Cloud API fallback (CORS or credits):", err.message);
       if (engineMode === "noiz-cloud") {
-        showToast(`Aviso Noiz Cloud API (${err.message.slice(0, 75)}) → usando Modo Offline DSP.`);
+        showToast(`Aviso Noiz Cloud API (${err.message.slice(0, 75)}) → intentando Clonación Real Zero-Shot IA.`);
       }
     }
   }
 
-  // 3. Optional local Node server (only if explicitly selected)
+  // 3. BUILT-IN REAL ZERO-SHOT NEURAL VOICE CLONING (ResembleAI Chatterbox Multilingual ES · 100% Browser · CORS-Enabled!)
+  // Automatically runs whenever the voice has a real reference audio (Don David, Coco, Don Rafael, or any uploaded/recorded voice!)
+  let zeroShotFallbackWarning = "";
+  if ((engineMode === "auto-clone" || engineMode === "zeroshot-cloud" || engineMode === "noiz-cloud") && refBlob) {
+    try {
+      const res = await synthesizeWithZeroShotCloudSpaces({
+        refAudioBlob: refBlob,
+        voiceId: (voice && voice.id) || "cloned_voice",
+        targetText: text,
+        language: (voice && voice.language) || "es",
+        emotionalIntensity: emoIntensity,
+        ratePct,
+        paragraphPauseSec: (voice && voice.paragraphPauseSec) || 0.42,
+        hfToken: state.hfToken || "",
+        onStatusUpdate
+      });
+      return res;
+    } catch (err) {
+      console.warn("Zero-Shot Cloud Spaces error:", err.message);
+      if (engineMode === "zeroshot-cloud") {
+        throw new Error(
+          `Clonación Real Zero-Shot no disponible ahora (${err.message}). Si alcanzaste el límite gratuito ZeroGPU, pega un token gratis de HuggingFace (hf_...) en Ajustes.`
+        );
+      }
+      zeroShotFallbackWarning = err.message;
+      showToast(
+        `⚠️ Clon Real IA temporalmente ocupado (${err.message.slice(0, 85)}). Usando respaldo Piper Offline (no clona timbre). Tip: pega un token gratis de HuggingFace en Ajustes.`
+      );
+    }
+  }
+
+  // 4. Optional local Node server (only if explicitly selected)
   if (engineMode === "local-proxy") {
     try {
       const res = await fetch("http://localhost:3000/api/tts/synthesize", {
@@ -905,8 +976,15 @@ async function synthesizeVoiceAudio({
     }
   }
 
-  // 4. Default 100% Autonomous Offline Piper ONNX + Acoustic Profile DSP Engine
-  if (onStatusUpdate) onStatusUpdate("offline", "🟣 Modo Offline DSP (Piper ONNX + Perfil Acústico)");
+  // 5. Fallback 100% Autonomous Offline Piper ONNX + Acoustic Profile DSP Engine
+  if (onStatusUpdate) {
+    onStatusUpdate(
+      "offline",
+      zeroShotFallbackWarning
+        ? "⚠️ Respaldo Offline Piper (NO clona timbre real)"
+        : "🟣 Modo Offline Piper (Sin clonación Zero-Shot)"
+    );
+  }
   const spec = resolvePiperVoiceSpec(voice);
   const meta = PIPER_MODELS[spec.modelId];
 
@@ -935,9 +1013,9 @@ async function synthesizeVoiceAudio({
   return {
     blob: result.blob,
     ext: "wav",
-    engineLabel: voice && voice.acousticProfile
-      ? `Modo Offline DSP (F0 ${voice.acousticProfile.f0Hz}Hz · ${spec.modelId})`
-      : `Modo Offline DSP (${spec.modelId})`,
+    engineLabel: zeroShotFallbackWarning
+      ? `⚠️ Respaldo Offline Piper (${spec.modelId} · NO clonado)`
+      : `Modo Offline Piper (${spec.modelId})`,
     mode: "offline"
   };
 }
@@ -989,7 +1067,11 @@ async function previewVoice(voice, forceSynthesize = false) {
     `Hola, soy ${voice.displayNameClean || voice.name}, una voz ${voice.age.toLowerCase()} lista para tus proyectos.`;
 
   const engineMode = document.getElementById("engineModeSelect")?.value || "auto-clone";
-  if (engineMode === "browser-instant" || (!forceSynthesize && !state.cachedModelIds.has(resolvePiperVoiceSpec(voice).modelId) && !state.customCloneEndpoint)) {
+  const hasRealRef = voiceHasLocalReferenceAudio(voice);
+  if (
+    engineMode === "browser-instant" ||
+    (!forceSynthesize && !hasRealRef && !state.cachedModelIds.has(resolvePiperVoiceSpec(voice).modelId) && !state.customCloneEndpoint)
+  ) {
     try {
       const info = speakInstantBrowserVoice({
         text: sampleText,
@@ -1066,12 +1148,12 @@ async function synthesizeMainText() {
     return;
   }
 
-  // Automatically route long texts (> 2,200 chars) or active Book Mode through the Resumable Book Queue + MP3 Stitcher!
-  const chunksPreview = smartChunkBookText(text, {
-    chapterPauseSec: 0.85,
-    paragraphPauseSec: voice.paragraphPauseSec || 0.45
-  });
-  if (text.length > 2200 || (state.bookModeActive && chunksPreview.length > 1)) {
+  // Automatically route long texts or active Book Mode through the Resumable Book Queue + MP3 Stitcher!
+  const chunkOpts = getSmartChunkOptionsForVoice(voice);
+  const chunksPreview = smartChunkBookText(text, chunkOpts);
+  const isZeroShotActive = computeVoiceCloneMode(voice) === "active";
+  const bookThreshold = isZeroShotActive ? 1100 : 2200;
+  if (text.length > bookThreshold || (state.bookModeActive && chunksPreview.length > 1)) {
     await runBookSynthesisQueue({
       fullText: text,
       chunks: chunksPreview,
@@ -1099,7 +1181,10 @@ async function synthesizeMainText() {
       ratePct: finalPct,
       dspProfile,
       emoIntensity,
-      onStatusUpdate: (mode, label) => updateCloneStatusBadge(studioBadge, mode, label)
+      onStatusUpdate: (mode, label) => {
+        updateCloneStatusBadge(studioBadge, mode, label);
+        if (mode === "cloning") btnText.textContent = label.replace(/^⏳\s*/, "").slice(0, 42);
+      }
     });
 
     // Encode to user's selected Export Quality Preset (MP3 64kbps / MP3 128kbps / WAV PCM)
@@ -1200,6 +1285,16 @@ Nunca se aparten de ti la misericordia y la verdad; átalas a tu cuello, escríb
 Fíate del Señor de todo tu corazón, y no te apoyes en tu propia prudencia. Reconócelo en todos tus caminos, y él enderezará tus veredas.
 Bienaventurado el hombre que halla la sabiduría, y que obtiene la inteligencia; porque su ganancia es mejor que la ganancia de la plata, y sus frutos más que el oro fino.`;
 
+function getSmartChunkOptionsForVoice(voice) {
+  const isZeroShot = computeVoiceCloneMode(voice || state.selectedVoice) === "active";
+  return {
+    targetChunkChars: isZeroShot ? 235 : 1100,
+    maxChunkChars: isZeroShot ? 260 : 1450,
+    chapterPauseSec: 0.85,
+    paragraphPauseSec: (voice && voice.paragraphPauseSec) || 0.45
+  };
+}
+
 function refreshTextMetricsAndEstimates() {
   const input = document.getElementById("ttsTextInput");
   if (!input) return;
@@ -1231,8 +1326,8 @@ function refreshTextMetricsAndEstimates() {
     charModeTag.textContent = len > 4500 ? "📖 Modo Libro Activo (Sin límite)" : "Sin límite · Libro Ready";
   }
 
-  // Update Book Mode panel chunk & chapter stats
-  const chunks = smartChunkBookText(text);
+  // Update Book Mode panel chunk & chapter stats (adapts automatically to Zero-Shot vs Offline chunk size)
+  const chunks = smartChunkBookText(text, getSmartChunkOptionsForVoice(state.selectedVoice));
   const chapters = new Set(chunks.map(c => c.chapterTitle)).size;
   const chunkEl = document.getElementById("bookChunkCountLabel");
   const chapEl = document.getElementById("bookChapterCountLabel");
@@ -2325,6 +2420,24 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
+  // Engine Mode change updates live clone badge & Book Mode chunk count
+  document.getElementById("engineModeSelect")?.addEventListener("change", () => {
+    refreshActiveVoiceCloneBadge();
+    refreshTextMetricsAndEstimates();
+  });
+
+  // Save Optional Free HuggingFace Token (for extended ZeroGPU cloning quota on full books)
+  document.getElementById("btnSaveHfToken")?.addEventListener("click", () => {
+    state.hfToken = document.getElementById("hfTokenInput").value.trim();
+    saveLocalUserData();
+    updateHfTokenUI();
+    showToast(
+      state.hfToken
+        ? "✓ Token de HuggingFace guardado localmente (cuota Zero-Shot ampliada para libros largos)."
+        : "Token de HuggingFace eliminado (usando cuota gratuita anónima)."
+    );
+  });
+
   // Save Custom Zero-Shot Endpoint URL in Settings
   document.getElementById("btnSaveCustomEndpoint").addEventListener("click", async () => {
     state.customCloneEndpoint = document.getElementById("customCloneEndpointInput").value.trim();
@@ -2411,7 +2524,7 @@ document.addEventListener("DOMContentLoaded", () => {
     textarea.value = text;
     setBookModeVisible(true);
     refreshTextMetricsAndEstimates();
-    const chunks = smartChunkBookText(text);
+    const chunks = smartChunkBookText(text, getSmartChunkOptionsForVoice(state.selectedVoice));
     showToast(`📖 Libro "${file.name}" cargado (${text.length.toLocaleString("es-ES")} caracteres · ${chunks.length} bloques inteligentes).`);
   });
 

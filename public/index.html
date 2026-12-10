@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css?v=3.3" />
+  <link rel="stylesheet" href="./styles.css?v=3.4" />
 </head>
 <body>
   <div class="app-shell">
@@ -264,16 +264,16 @@
               <div class="speaker-block-card active-block" data-block-index="0">
                 <div class="speaker-block-header">
                   <div class="speaker-pill" id="btnChangeVoiceCard" title="Haz clic para cambiar la voz de este bloque">
-                    <img id="currentVoiceAvatar" src="https://noiz.ai/resource/img/tts/voice_clone_poster_6.jpg" alt="Voz" />
+                    <img id="currentVoiceAvatar" src="https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=240&auto=format&fit=crop&q=80" alt="Voz" />
                     <div class="speaker-pill-info">
                       <div class="speaker-pill-top">
-                        <strong id="currentVoiceName">Coco</strong>
-                        <span id="currentVoiceIdBadge" class="voice-id-code">ID: c0750aac</span>
+                        <strong id="currentVoiceName">Voz para Biblia Don David</strong>
+                        <span id="currentVoiceIdBadge" class="voice-id-code">ID: don-david-biblia</span>
                         <span id="currentVoiceAgeBadge" class="badge-pill age-badge">Mayor</span>
-                        <span id="currentVoiceGenderBadge" class="badge-pill gender-badge">Femenino</span>
-                        <span id="activeCloneStatusBadge" class="clone-mode-badge mode-offline">Modo Offline DSP</span>
+                        <span id="currentVoiceGenderBadge" class="badge-pill gender-badge">Masculino</span>
+                        <span id="activeCloneStatusBadge" class="clone-mode-badge mode-active">🟢 Clon Real Zero-Shot Activo</span>
                       </div>
-                      <span id="currentVoiceSubtitle" class="speaker-pill-sub">Voz femenina serena, cálida y devota · Liturgia, Oración y Narración</span>
+                      <span id="currentVoiceSubtitle" class="speaker-pill-sub">Voz masculina madura y serena con gran temple · Narración Bíblica y Audiolibros</span>
                     </div>
                     <span class="speaker-chevron">▾</span>
                   </div>
@@ -295,7 +295,7 @@
                 </div>
 
                 <div class="editor-wrapper">
-                  <textarea id="ttsTextInput" rows="6" placeholder="Escribe aquí tu guion. Escribe '[' o usa los botones de arriba para insertar etiquetas V3 como [Laugh], [Whisper] o [Sigh]...">María madre de gracias, madre de piedad y misericordia, en la vida y en la muerte ampáranos gran señora. Amén. Oh Jesús mío, perdona nuestras culpas y pecados, líbranos del fuego del infierno, lleva al cielo a todas las almas.</textarea>
+                  <textarea id="ttsTextInput" rows="6" placeholder="Escribe aquí tu guion o pega un libro completo (como Proverbios). Sin límite de caracteres...">Proverbios, capítulo 1. Los proverbios de Salomón, hijo de David, rey de Israel: para aprender sabiduría y doctrina, para conocer razones prudentes, para recibir el consejo de prudencia, justicia, juicio y equidad. El principio de la sabiduría es el temor del Señor.</textarea>
                   <div class="editor-footer">
                     <div class="char-counter">
                       <span id="charCount">231</span> caracteres (<span id="charModeTag" style="color:#fde68a; font-weight:700;">Sin límite · Libro Ready</span>) · <span id="inlineEstSizeBadge" style="color:#7dd3fc; font-weight:600;">Est: ~16s (~128 KB MP3)</span> · <span id="activeSpeakerEngineLabel" class="free-unlimited-tag">⚡ Listo</span>
@@ -434,13 +434,27 @@
               <div class="inspector-section">
                 <label class="inspector-label" for="engineModeSelect">Motor de Síntesis y Clonación</label>
                 <select id="engineModeSelect" class="studio-select">
-                  <option value="auto-clone" selected>🧬 Automático Inteligente (Clon Real si disponible / Neuronal Offline)</option>
-                  <option value="browser-onnx">🧠 Neuronal Autónomo en Navegador (Modo Offline DSP · WAV)</option>
-                  <option value="custom-zeroshot">⚡ Motor Zero-Shot Propio (F5-TTS / XTTS / Fish-Speech)</option>
+                  <option value="auto-clone" selected>🧬 Clonación Real Zero-Shot IA (Timbre Idéntico · Chatterbox ES)</option>
+                  <option value="zeroshot-cloud">🎯 Solo Clonación Real Zero-Shot IA (Sin respaldo Piper)</option>
+                  <option value="custom-zeroshot">⚡ Motor Zero-Shot Propio (F5-TTS / XTTS / Gradio)</option>
                   <option value="noiz-cloud">☁️ Noiz.ai Cloud API v3 (Clon Real con API Key)</option>
+                  <option value="browser-onnx">🧠 Modo Offline Sin Internet (Piper ONNX · No clona timbre)</option>
                   <option value="browser-instant">🗣️ Voz Instantánea del Navegador (Edge Natural / Windows)</option>
                   <option value="local-proxy">💻 Servidor Node Local Opcional (puerto 3000)</option>
                 </select>
+              </div>
+
+              <!-- Optional Free HuggingFace Token for Unlimited ZeroGPU Cloning Quota -->
+              <div class="inspector-section custom-endpoint-box">
+                <div class="control-label-row">
+                  <label for="hfTokenInput">🤗 Token Gratis HuggingFace (Opcional · Más cuota Zero-Shot)</label>
+                  <span id="hfTokenBadge" class="endpoint-status-pill">Opcional</span>
+                </div>
+                <div class="endpoint-input-row">
+                  <input type="password" id="hfTokenInput" class="studio-input-sm" placeholder="hf_... (gratis en huggingface.co/settings/tokens)" />
+                  <button type="button" id="btnSaveHfToken" class="btn-save-mini" title="Guardar token gratis de HuggingFace">Guardar</button>
+                </div>
+                <span class="endpoint-hint">La clonación real funciona <strong>sin token</strong>. Si procesas un libro completo y llegas al límite ZeroGPU gratuito, pega un <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener" style="color:#a78bfa;">token gratis Read de HuggingFace</a>.</span>
               </div>
 
               <!-- Custom Zero-Shot Cloning Endpoint (F5-TTS / XTTS-v2 / Fish-Speech / Gradio) -->
@@ -450,10 +464,10 @@
                   <span id="customEndpointBadge" class="endpoint-status-pill">Opcional</span>
                 </div>
                 <div class="endpoint-input-row">
-                  <input type="text" id="customCloneEndpointInput" class="studio-input-sm" placeholder="Ej. http://localhost:7860 o https://tu-space.hf.space/api/predict" />
+                  <input type="text" id="customCloneEndpointInput" class="studio-input-sm" placeholder="Ej. http://localhost:7860 o https://tu-space.hf.space" />
                   <button type="button" id="btnSaveCustomEndpoint" class="btn-save-mini" title="Guardar URL de motor Zero-Shot">Guardar</button>
                 </div>
-                <span class="endpoint-hint">Envía <code>{ ref_audio_base64, ref_text, target_text, speed }</code> y recibe <code>.wav</code> clonado en alta fidelidad sin créditos pagos.</span>
+                <span class="endpoint-hint">Compatible con Gradio 4/5 (<code>.hf.space</code>), F5-TTS/XTTS local o REST <code>{ ref_audio_base64, ref_text, target_text, speed }</code>.</span>
               </div>
 
               <!-- Emotional Intensity Slider -->
@@ -852,7 +866,7 @@
         <!-- ==================== MODO A: ZERO-SHOT REAL CLONING ==================== -->
         <div id="clonerPaneReal" class="cloner-mode-pane active">
           <p class="designer-intro">
-            Sube una grabación limpia (<strong>5 a 30 segundos</strong>) o graba con tu micrófono. Si tienes configurada tu <strong>API Key de Noiz.ai</strong> o una <strong>URL de Motor Propio (F5-TTS / XTTS)</strong>, se clonará el timbre idéntico al original; si estás sin API/servidor, el analizador acústico Web Audio extraerá automáticamente tu <code>F0</code>, formantes y cadencia para <strong>Modo Offline DSP</strong>.
+            Sube una grabación limpia (<strong>5 a 30 segundos</strong>) o graba con tu micrófono. El estudio incluye <strong>Clonación Real Zero-Shot IA (Chatterbox Multilingual ES)</strong> gratis y sin servidor para replicar el timbre real idéntico al original, además de soporte para <strong>Motor Propio (F5-TTS / XTTS)</strong>, <strong>Noiz.ai API Key</strong> y respaldo offline.
           </p>
 
           <!-- Drag & Drop Upload + Live Mic Recorder Grid -->
@@ -994,6 +1008,6 @@
   <!-- Toast Notification -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=3.3"></script>
+  <script type="module" src="./app.js?v=3.4"></script>
 </body>
 </html>

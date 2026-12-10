@@ -1,17 +1,46 @@
 // ============================================================================
-// ZERO-SHOT VOICE CLONING ENGINE & ACOUSTIC PROFILER
+// ZERO-SHOT VOICE CLONING ENGINE & ACOUSTIC PROFILER (v3.4)
+// 100% Autonomous Client-Side — Works on Static GitHub Pages & Static IIS!
 // Supports:
-//  1. Real Acoustic F0 / Formant / Cadence Profiling via Web Audio API
-//  2. Live Microphone Recording + Real-Time Waveform Visualizer
+//  1. REAL Zero-Shot Neural Voice Cloning via CORS-Enabled HuggingFace Spaces
+//     (ResembleAI Chatterbox Multilingual ES-ES & Multilingual — True Timbre!)
+//  2. Custom Zero-Shot Endpoint (F5-TTS / XTTS-v2 / Fish-Speech / Gradio 4 & 5)
 //  3. Noiz.ai Voice Clone API (POST /v1/voices + POST /v1/text-to-speech v3)
-//  4. Custom Zero-Shot Endpoint (F5-TTS / XTTS-v2 / Fish-Speech / Gradio / Cloud)
-//  5. IndexedDB Reference Audio Vault (blobs + compressed base64 persistence)
+//  4. Real Acoustic F0 / Formant / Cadence Profiling via Web Audio API
+//  5. Live Microphone Recording + Real-Time Waveform Visualizer
+//  6. IndexedDB Reference Audio Vault (blobs + metadata persistence)
 // ============================================================================
 
-import { audioBufferToWavBlob } from "./browser_tts_engine.js?v=3.3";
+import { audioBufferToWavBlob } from "./browser_tts_engine.js?v=3.4";
 
 const REF_DB_NAME = "NoizStudioVoiceVaultDB";
 const REF_STORE_NAME = "reference_audios";
+
+// In-memory cache of uploaded Gradio server file paths so Book Mode & repeated
+// syntheses only upload a voice's reference audio ONCE per session per Space!
+const gradioUploadPathCache = new Map();
+
+// Verified live, free, CORS-enabled Zero-Shot Neural Voice Cloning Spaces
+const ZERO_SHOT_CLOUD_SPACES = [
+  {
+    id: "chatterbox-es",
+    name: "Chatterbox Multilingual ES (Clon Real IA)",
+    baseUrl: "https://resembleai-chatterbox-multilingual-tts-es-es.hf.space",
+    apiName: "generate_tts_audio",
+    languages: ["es"],
+    hasLanguageParam: false,
+    maxCharsPerCall: 265
+  },
+  {
+    id: "chatterbox-multi",
+    name: "Chatterbox Multilingual IA (Clon Real)",
+    baseUrl: "https://resembleai-chatterbox-multilingual-tts.hf.space",
+    apiName: "generate_tts_audio",
+    languages: ["es", "en", "fr", "pt", "de", "it", "ja", "ko", "zh", "multi"],
+    hasLanguageParam: true,
+    maxCharsPerCall: 265
+  }
+];
 
 // ============================================================================
 // 1. INDEXEDDB REFERENCE AUDIO VAULT (FOR "MI VOZ" & ATTACHED REFERENCE AUDIOS)
@@ -32,6 +61,13 @@ function openRefVaultDB() {
 
 export async function saveReferenceAudioToVault(voiceId, { blob, filename, mimeType, durationSec, refText, acousticProfile }) {
   try {
+    // Invalidate any cached Gradio upload path for this voice so the new audio is uploaded
+    for (const key of gradioUploadPathCache.keys()) {
+      if (key.includes(`::${voiceId}::`)) {
+        gradioUploadPathCache.delete(key);
+      }
+    }
+
     const db = await openRefVaultDB();
     const record = {
       voiceId,
@@ -125,8 +161,8 @@ export function base64ToBlob(base64, mimeType = "audio/wav") {
 }
 
 // Convert any uploaded/recorded audio (webm/ogg/m4a/mp3/wav) into clean 24kHz mono WAV Blob
-// (ensures maximum compatibility with Noiz.ai, F5-TTS, XTTS-v2, and Fish-Speech!)
-export async function normalizeAudioToCleanWav(fileOrBlob, maxSeconds = 30) {
+// Trims cleanly to maxSeconds (14s recommended for fast, high-fidelity Zero-Shot cloning!)
+export async function normalizeAudioToCleanWav(fileOrBlob, maxSeconds = 14) {
   const arrBuf = await fileOrBlob.arrayBuffer();
   const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
   const decoded = await audioCtx.decodeAudioData(arrBuf);
@@ -138,10 +174,10 @@ export async function normalizeAudioToCleanWav(fileOrBlob, maxSeconds = 30) {
   const src = offline.createBufferSource();
   src.buffer = decoded;
 
-  // Light high-pass at 65Hz to remove mic rumble before zero-shot cloning
+  // Light high-pass at 60Hz to remove mic rumble without affecting warm baritone lows
   const hp = offline.createBiquadFilter();
   hp.type = "highpass";
-  hp.frequency.value = 65;
+  hp.frequency.value = 60;
 
   src.connect(hp);
   hp.connect(offline.destination);
@@ -158,9 +194,358 @@ export async function normalizeAudioToCleanWav(fileOrBlob, maxSeconds = 30) {
   };
 }
 
+// Cleanly stitch multiple WAV/audio Blobs into one continuous WAV Blob with natural pauses
+async function concatenateAudioBlobsWithPauses(blobItems, targetSampleRate = 24000) {
+  if (blobItems.length === 1) return blobItems[0].blob;
+
+  const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  const decodedSegments = [];
+  let totalFrames = 0;
+
+  try {
+    for (let i = 0; i < blobItems.length; i++) {
+      const item = blobItems[i];
+      const arr = await item.blob.arrayBuffer();
+      const dec = await audioCtx.decodeAudioData(arr);
+
+      let mono;
+      if (dec.sampleRate === targetSampleRate && dec.numberOfChannels === 1) {
+        mono = dec.getChannelData(0);
+      } else {
+        const outLen = Math.max(256, Math.ceil(dec.duration * targetSampleRate));
+        const off = new OfflineAudioContext(1, outLen, targetSampleRate);
+        const s = off.createBufferSource();
+        s.buffer = dec;
+        s.connect(off.destination);
+        s.start(0);
+        const rend = await off.startRendering();
+        mono = rend.getChannelData(0);
+      }
+
+      decodedSegments.push({ samples: mono, pauseAfterSec: item.pauseAfterSec || 0.35 });
+      totalFrames += mono.length;
+      if (i < blobItems.length - 1) {
+        totalFrames += Math.floor(targetSampleRate * (item.pauseAfterSec || 0.35));
+      }
+    }
+  } finally {
+    try { await audioCtx.close(); } catch (_) {}
+  }
+
+  const outOffline = new OfflineAudioContext(1, Math.max(1024, totalFrames), targetSampleRate);
+  const outBuf = outOffline.createBuffer(1, Math.max(1024, totalFrames), targetSampleRate);
+  const outData = outBuf.getChannelData(0);
+
+  let offset = 0;
+  for (let i = 0; i < decodedSegments.length; i++) {
+    const seg = decodedSegments[i];
+    outData.set(seg.samples, offset);
+    offset += seg.samples.length;
+    if (i < decodedSegments.length - 1) {
+      offset += Math.floor(targetSampleRate * seg.pauseAfterSec);
+    }
+  }
+
+  return audioBufferToWavBlob(outBuf);
+}
+
+// Split any paragraph cleanly into <= maxChars chunks without ever cutting words
+function splitTextForZeroShot(rawText, maxChars = 260, defaultPauseSec = 0.35) {
+  // Strip V3 bracket tags like [Laugh], [Whisper] so neural cloners don't read them literally
+  const cleaned = String(rawText || "")
+    .replace(/\[Pause\s+([\d.]+)s\]/gi, "\n")
+    .replace(/\[[A-Za-z0-9_\-\s]+\]/g, " ")
+    .replace(/[ \t]+/g, " ")
+    .trim();
+
+  if (!cleaned) return [];
+  if (cleaned.length <= maxChars) {
+    return [{ text: cleaned, pauseAfterSec: defaultPauseSec }];
+  }
+
+  const paragraphs = cleaned.split(/\n+/).map(p => p.trim()).filter(Boolean);
+  const segments = [];
+
+  for (let pIdx = 0; pIdx < paragraphs.length; pIdx++) {
+    const para = paragraphs[pIdx];
+    const isLastPara = pIdx === paragraphs.length - 1;
+    const paraPause = isLastPara ? defaultPauseSec : Math.max(defaultPauseSec, 0.55);
+
+    if (para.length <= maxChars) {
+      segments.push({ text: para, pauseAfterSec: paraPause });
+      continue;
+    }
+
+    const sentences = para.split(/(?<=[.!?¡¿;:])\s+/).filter(Boolean);
+    let buf = "";
+    for (let sIdx = 0; sIdx < sentences.length; sIdx++) {
+      const s = sentences[sIdx];
+      if ((buf ? `${buf} ${s}` : s).length <= maxChars) {
+        buf = buf ? `${buf} ${s}` : s;
+      } else {
+        if (buf) {
+          segments.push({ text: buf, pauseAfterSec: defaultPauseSec });
+          buf = "";
+        }
+        if (s.length <= maxChars) {
+          buf = s;
+        } else {
+          // Very long sentence without punctuation -> split on commas or words
+          const words = s.split(/\s+/);
+          let wBuf = "";
+          for (const w of words) {
+            if ((wBuf ? `${wBuf} ${w}` : w).length <= maxChars) {
+              wBuf = wBuf ? `${wBuf} ${w}` : w;
+            } else {
+              if (wBuf) segments.push({ text: wBuf, pauseAfterSec: 0.22 });
+              wBuf = w;
+            }
+          }
+          buf = wBuf;
+        }
+      }
+    }
+    if (buf) {
+      segments.push({ text: buf, pauseAfterSec: paraPause });
+    }
+  }
+
+  return segments;
+}
+
 // ============================================================================
-// 3. REAL ACOUSTIC PROFILER (F0 AUTOCORRELATION + FORMANT BRIGHTNESS + CADENCE)
-// Used for automatic DSP fallback & acoustic parameter matching when offline
+// 3. REAL ZERO-SHOT NEURAL VOICE CLONING (GRADIO 4/5 CORS-ENABLED CLOUD SPACES)
+// Uses ResembleAI Chatterbox Multilingual ES-ES + Multilingual (100% browser!)
+// ============================================================================
+function buildHfHeaders(hfToken, extra = {}) {
+  const headers = { ...extra };
+  if (hfToken && hfToken.trim()) {
+    headers["Authorization"] = `Bearer ${hfToken.trim()}`;
+  }
+  return headers;
+}
+
+async function uploadRefAudioToGradioSpace(baseUrl, wavBlob, voiceKey, hfToken = "") {
+  const cacheKey = `${baseUrl}::${voiceKey}::${wavBlob.size}`;
+  if (gradioUploadPathCache.has(cacheKey)) {
+    return gradioUploadPathCache.get(cacheKey);
+  }
+
+  const form = new FormData();
+  const safeFile = `${String(voiceKey || "ref").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 28)}.wav`;
+  form.append("files", wavBlob, safeFile);
+
+  const res = await fetch(`${baseUrl}/gradio_api/upload`, {
+    method: "POST",
+    headers: buildHfHeaders(hfToken),
+    body: form
+  });
+
+  if (!res.ok) {
+    const errTxt = await res.text().catch(() => "");
+    throw new Error(`Upload Gradio HTTP ${res.status}: ${errTxt.slice(0, 140)}`);
+  }
+
+  const uploadedPaths = await res.json();
+  if (!Array.isArray(uploadedPaths) || !uploadedPaths[0]) {
+    throw new Error("Gradio upload no devolvió ruta de archivo.");
+  }
+
+  gradioUploadPathCache.set(cacheKey, uploadedPaths[0]);
+  return uploadedPaths[0];
+}
+
+async function callGradioSseEndpoint(baseUrl, apiName, dataArray, hfToken = "") {
+  const callRes = await fetch(`${baseUrl}/gradio_api/call/${apiName}`, {
+    method: "POST",
+    headers: buildHfHeaders(hfToken, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ data: dataArray })
+  });
+
+  if (!callRes.ok) {
+    const errTxt = await callRes.text().catch(() => "");
+    throw new Error(`Gradio call HTTP ${callRes.status}: ${errTxt.slice(0, 140)}`);
+  }
+
+  const callJson = await callRes.json();
+  const eventId = callJson && callJson.event_id;
+  if (!eventId) {
+    throw new Error("Gradio no devolvió event_id.");
+  }
+
+  const sseRes = await fetch(`${baseUrl}/gradio_api/call/${apiName}/${eventId}`, {
+    headers: buildHfHeaders(hfToken)
+  });
+
+  if (!sseRes.ok) {
+    const errTxt = await sseRes.text().catch(() => "");
+    throw new Error(`Gradio SSE HTTP ${sseRes.status}: ${errTxt.slice(0, 140)}`);
+  }
+
+  const sseBody = await sseRes.text();
+
+  // Check for explicit Gradio error event (e.g. ZeroGPU quota exceeded)
+  const errMatch = sseBody.match(/event:\s*error\s*\ndata:\s*(.+)/);
+  if (errMatch) {
+    let msg = errMatch[1].trim();
+    try {
+      const parsedErr = JSON.parse(msg);
+      msg = parsedErr?.message || parsedErr?.error || String(parsedErr);
+    } catch (_) {}
+    if (/zerogpu|quota|gpu/i.test(msg)) {
+      throw new Error(`Cuota ZeroGPU temporalmente alcanzada: ${msg.slice(0, 140)}`);
+    }
+    throw new Error(`Error del motor clonador: ${msg.slice(0, 160)}`);
+  }
+
+  const completeMatch = sseBody.match(/event:\s*complete\s*\ndata:\s*(.+)/);
+  if (!completeMatch) {
+    throw new Error("Respuesta incompleta del motor Zero-Shot (timeout o cola llena).");
+  }
+
+  const outputArr = JSON.parse(completeMatch[1]);
+  const audioItem = Array.isArray(outputArr) ? outputArr[0] : outputArr;
+  const audioUrl =
+    (audioItem && audioItem.url) ||
+    (audioItem && audioItem.path ? `${baseUrl}/gradio_api/file=${audioItem.path}` : null);
+
+  if (!audioUrl) {
+    throw new Error("El motor Zero-Shot no devolvió URL de audio.");
+  }
+
+  const audioResp = await fetch(audioUrl, { headers: buildHfHeaders(hfToken) });
+  if (!audioResp.ok) {
+    throw new Error(`Error descargando audio clonado HTTP ${audioResp.status}`);
+  }
+
+  const blob = await audioResp.blob();
+  if (!blob || blob.size < 1000) {
+    throw new Error("El audio clonado recibido está vacío.");
+  }
+  return blob;
+}
+
+export async function synthesizeWithZeroShotCloudSpaces({
+  refAudioBlob,
+  voiceId = "voice",
+  targetText,
+  language = "es",
+  emotionalIntensity = 0.55,
+  ratePct = 0,
+  paragraphPauseSec = 0.42,
+  hfToken = "",
+  onStatusUpdate = null
+}) {
+  if (!refAudioBlob) {
+    throw new Error("No hay audio de referencia para clonar el timbre real.");
+  }
+
+  // Trim & normalize reference to clean 14s 24kHz mono WAV (optimal for Chatterbox speaker encoder!)
+  const norm = await normalizeAudioToCleanWav(refAudioBlob, 14);
+  const langCode = (language || "es").toLowerCase().slice(0, 2);
+  const isSpanish = langCode === "es" || langCode === "mu";
+
+  // Pick ordered failover list of spaces matching language
+  const candidateSpaces = isSpanish
+    ? ZERO_SHOT_CLOUD_SPACES
+    : [ZERO_SHOT_CLOUD_SPACES[1]];
+
+  // Map UI emotional intensity & rate gently to Chatterbox parameters
+  // Lower exaggeration (0.38-0.50) + higher cfgw (0.55-0.65) = faithful, serene, natural timbre!
+  const exaggeration = Number(Math.max(0.25, Math.min(0.85, 0.28 + emotionalIntensity * 0.36)).toFixed(2));
+  const temperature = 0.72;
+  // Slightly higher cfgw keeps slower, measured pacing & stronger voice similarity
+  const cfgw = Number(Math.max(0.35, Math.min(0.75, 0.56 - (ratePct / 100) * 0.25)).toFixed(2));
+  const seed = 42;
+
+  const segments = splitTextForZeroShot(targetText, 255, paragraphPauseSec);
+  if (segments.length === 0) {
+    throw new Error("El texto a sintetizar está vacío.");
+  }
+
+  let lastError = null;
+
+  for (const space of candidateSpaces) {
+    try {
+      if (onStatusUpdate) {
+        onStatusUpdate(
+          "cloning",
+          `⏳ Clonando timbre real en ${space.name}...`
+        );
+      }
+
+      const uploadedPath = await uploadRefAudioToGradioSpace(
+        space.baseUrl,
+        norm.wavBlob,
+        voiceId,
+        hfToken
+      );
+
+      const fileObj = {
+        path: uploadedPath,
+        orig_name: `${voiceId}_ref.wav`,
+        mime_type: "audio/wav",
+        meta: { _type: "gradio.FileData" }
+      };
+
+      const generatedSegments = [];
+
+      for (let i = 0; i < segments.length; i++) {
+        const seg = segments[i];
+        if (onStatusUpdate && segments.length > 1) {
+          onStatusUpdate(
+            "cloning",
+            `⏳ Clonando timbre real (${i + 1}/${segments.length}) · ${space.name}...`
+          );
+        }
+
+        const dataPayload = space.hasLanguageParam
+          ? [seg.text, isSpanish ? "es" : langCode, fileObj, exaggeration, temperature, seed, cfgw]
+          : [seg.text, fileObj, exaggeration, temperature, seed, cfgw];
+
+        let segBlob;
+        try {
+          segBlob = await callGradioSseEndpoint(space.baseUrl, space.apiName, dataPayload, hfToken);
+        } catch (segErr) {
+          // If the cached temp file on HF Space expired between sessions, re-upload once and retry
+          if (/not found|no such file|404|invalid/i.test(segErr.message)) {
+            gradioUploadPathCache.delete(`${space.baseUrl}::${voiceId}::${norm.wavBlob.size}`);
+            const freshPath = await uploadRefAudioToGradioSpace(space.baseUrl, norm.wavBlob, voiceId, hfToken);
+            fileObj.path = freshPath;
+            segBlob = await callGradioSseEndpoint(space.baseUrl, space.apiName, dataPayload, hfToken);
+          } else {
+            throw segErr;
+          }
+        }
+
+        generatedSegments.push({ blob: segBlob, pauseAfterSec: seg.pauseAfterSec });
+      }
+
+      const finalWavBlob = await concatenateAudioBlobsWithPauses(generatedSegments, 24000);
+      if (onStatusUpdate) {
+        onStatusUpdate("active", `🟢 Clon Real Idéntico (${space.name})`);
+      }
+
+      return {
+        blob: finalWavBlob,
+        ext: "wav",
+        engineLabel: `Clon Real Zero-Shot (${space.name})`,
+        mode: "active"
+      };
+    } catch (err) {
+      console.warn(`Zero-Shot Space ${space.id} failed:`, err.message);
+      lastError = err;
+      // Clear cached upload for this space on failure
+      gradioUploadPathCache.delete(`${space.baseUrl}::${voiceId}::${norm.wavBlob.size}`);
+    }
+  }
+
+  throw lastError || new Error("No se pudo conectar con los motores Zero-Shot en la nube.");
+}
+
+// ============================================================================
+// 4. REAL ACOUSTIC PROFILER (F0 AUTOCORRELATION + FORMANT BRIGHTNESS + CADENCE)
+// Used for automatic metadata detection & offline DSP profile estimation
 // ============================================================================
 export async function analyzeVoiceReferenceAudio(fileOrBlob) {
   const arrBuf = await fileOrBlob.arrayBuffer();
@@ -172,9 +557,8 @@ export async function analyzeVoiceReferenceAudio(fileOrBlob) {
   const ch = decoded.getChannelData(0);
   const durationSec = Number(decoded.duration.toFixed(1));
 
-  // Analyze up to 15 seconds in 50ms windows
   const maxSamples = Math.min(ch.length, sr * 15);
-  const frameSize = Math.floor(sr * 0.045); // 45ms window
+  const frameSize = Math.floor(sr * 0.045);
   const hopSize = Math.floor(sr * 0.025);
   const f0Values = [];
   const rmsValues = [];
@@ -207,21 +591,17 @@ export async function analyzeVoiceReferenceAudio(fileOrBlob) {
     }
   }
 
-  // Median F0 (robust against octave errors)
   f0Values.sort((a, b) => a - b);
   const medianF0 = f0Values.length > 0 ? Math.round(f0Values[Math.floor(f0Values.length * 0.5)]) : 155;
 
-  // Dynamic range (dB)
   const sortedRms = rmsValues.filter(v => v > 0.002).sort((a, b) => a - b);
   const lowRms = sortedRms[Math.floor(sortedRms.length * 0.1)] || 0.005;
   const highRms = sortedRms[Math.floor(sortedRms.length * 0.9)] || 0.1;
   const dynamicRangeDb = Math.round(20 * Math.log10(Math.max(1.1, highRms / Math.max(0.0005, lowRms))));
 
-  // Spectral brightness (proxy for formant center via ZCR)
   const avgZcr = zcrValues.length > 0 ? zcrValues.reduce((a, b) => a + b, 0) / zcrValues.length : 1200;
   const voiceActivityRatio = totalFrames > 0 ? activeFrames / totalFrames : 0.65;
 
-  // Infer gender, age, base Piper model, pitchHz, ratePct, and DSP profile
   const detectedGender = medianF0 >= 168 ? "Femenino" : "Masculino";
   let detectedAge = "Adulto";
   let recommendedDsp = "natural";
@@ -252,16 +632,10 @@ export async function analyzeVoiceReferenceAudio(fileOrBlob) {
     recommendedDsp = "warm";
   }
 
-  // Compute relative pitch shift (Hz) compared to typical neural baseline (Female ~205Hz, Male ~132Hz)
   const baselineF0 = detectedGender === "Femenino" ? 205 : 132;
   const semitoneDiff = 12 * Math.log2(medianF0 / baselineF0);
   const recommendedPitchHz = Math.max(-28, Math.min(38, Math.round(semitoneDiff * 6.5)));
-
-  // Cadence estimation -> ratePct
-  const recommendedRatePct =
-    voiceActivityRatio > 0.78 ? 5 : voiceActivityRatio < 0.56 ? -8 : 0;
-
-  // Custom EQ signature derived from measured brightness & F0
+  const recommendedRatePct = voiceActivityRatio > 0.78 ? 5 : voiceActivityRatio < 0.56 ? -8 : 0;
   const formantWarmthGain = avgZcr < 1150 ? 4.5 : avgZcr > 1600 ? -1.5 : 2.0;
   const presenceGain = avgZcr > 1400 ? 3.5 : 1.5;
 
@@ -284,13 +658,12 @@ export async function analyzeVoiceReferenceAudio(fileOrBlob) {
 }
 
 function estimatePitchAutocorrelation(buf, start, size, sampleRate) {
-  const minLag = Math.floor(sampleRate / 420); // 420 Hz max
-  const maxLag = Math.min(Math.floor(sampleRate / 70), Math.floor(size / 2)); // 70 Hz min
+  const minLag = Math.floor(sampleRate / 420);
+  const maxLag = Math.min(Math.floor(sampleRate / 70), Math.floor(size / 2));
 
   let bestLag = -1;
   let bestCorr = 0;
 
-  // Normalize energy
   let norm = 0;
   for (let i = 0; i < size - maxLag; i++) {
     const v = buf[start + i];
@@ -315,7 +688,7 @@ function estimatePitchAutocorrelation(buf, start, size, sampleRate) {
 }
 
 // ============================================================================
-// 4. LIVE MICROPHONE RECORDER WITH REAL-TIME WAVEFORM VISUALIZER
+// 5. LIVE MICROPHONE RECORDER WITH REAL-TIME WAVEFORM VISUALIZER
 // ============================================================================
 export class LiveVoiceRecorder {
   constructor(canvasEl, timerEl) {
@@ -434,7 +807,7 @@ export class LiveVoiceRecorder {
 }
 
 // ============================================================================
-// 5. NOIZ.AI VOICE CLONE API CONNECTOR (POST /v1/voices + POST /v1/text-to-speech)
+// 6. NOIZ.AI VOICE CLONE API CONNECTOR (POST /v1/voices + POST /v1/text-to-speech)
 // ============================================================================
 export async function cloneVoiceOnNoizApi({ apiKey, wavBlob, displayName, language = "es", denoise = true, customProxyBase = "" }) {
   if (!apiKey || !apiKey.trim()) {
@@ -447,7 +820,6 @@ export async function cloneVoiceOnNoizApi({ apiKey, wavBlob, displayName, langua
   form.append("language", language);
   form.append("denoise", String(denoise));
 
-  // Try direct Noiz.ai endpoint first (or optional local proxy if configured)
   const targetUrl = customProxyBase
     ? `${customProxyBase.replace(/\/$/, "")}/api/noiz/clone-voice`
     : "https://noiz.ai/v1/voices";
@@ -549,8 +921,8 @@ export async function synthesizeWithNoizApi({
 }
 
 // ============================================================================
-// 6. CUSTOM ZERO-SHOT CLONING ENDPOINT (F5-TTS / XTTS-v2 / FISH-SPEECH / GRADIO)
-// Sends { ref_audio_base64, ref_text, target_text, speed } and receives WAV/MP3!
+// 7. CUSTOM ZERO-SHOT CLONING ENDPOINT (F5-TTS / XTTS-v2 / FISH-SPEECH / GRADIO 4-5)
+// Supports both Gradio 4/5 (.hf.space / localhost:7860) AND standard REST JSON!
 // ============================================================================
 export async function synthesizeWithCustomZeroShotEndpoint({
   endpointUrl,
@@ -558,23 +930,57 @@ export async function synthesizeWithCustomZeroShotEndpoint({
   refText = "",
   targetText,
   speed = 1.0,
-  language = "es"
+  language = "es",
+  hfToken = ""
 }) {
   if (!endpointUrl || !endpointUrl.trim()) {
     throw new Error("URL de motor de clonación propio no configurada.");
   }
 
   const cleanUrl = endpointUrl.trim().replace(/\/$/, "");
+
+  // Auto-detect Gradio 4/5 Space URL (e.g. https://xxx.hf.space or http://localhost:7860)
+  if (cleanUrl.includes(".hf.space") && !cleanUrl.includes("/api/predict")) {
+    const norm = await normalizeAudioToCleanWav(refAudioBlob, 14);
+    const infoRes = await fetch(`${cleanUrl}/gradio_api/info`, { headers: buildHfHeaders(hfToken) });
+    if (infoRes.ok) {
+      const info = await infoRes.json();
+      const endpoints = info.named_endpoints || {};
+      const epKey = Object.keys(endpoints).find(k => /generate|predict|clone|infer|tts/i.test(k)) || Object.keys(endpoints)[0];
+      if (epKey) {
+        const apiName = epKey.replace(/^\//, "");
+        const params = endpoints[epKey].parameters || [];
+        const uploadedPath = await uploadRefAudioToGradioSpace(cleanUrl, norm.wavBlob, "custom_ref", hfToken);
+        const fileObj = { path: uploadedPath, orig_name: "ref.wav", mime_type: "audio/wav", meta: { _type: "gradio.FileData" } };
+
+        const dataArr = params.map(p => {
+          const pName = (p.parameter_name || "").toLowerCase();
+          if (p.component === "Audio" || pName.includes("audio") || pName.includes("ref_audio")) return fileObj;
+          if (pName.includes("ref_text")) return refText || "";
+          if (pName.includes("lang")) return (language || "es").slice(0, 2);
+          if (pName.includes("text") || pName.includes("gen_text")) return targetText;
+          if (pName.includes("speed")) return Number(speed) || 1.0;
+          if (p.parameter_has_default) return p.parameter_default;
+          return "";
+        });
+
+        const blob = await callGradioSseEndpoint(cleanUrl, apiName, dataArr, hfToken);
+        return {
+          blob,
+          ext: "wav",
+          engineLabel: `Clon Real Externo (Gradio · ${new URL(cleanUrl).hostname})`
+        };
+      }
+    }
+  }
+
   const refAudioBase64 = await blobToBase64(refAudioBlob);
 
-  // Detect Gradio-style endpoint vs standard REST endpoint
-  const isGradioCall = cleanUrl.includes("/gradio_api/") || cleanUrl.includes("/api/predict") || cleanUrl.includes(".hf.space");
-
-  if (isGradioCall && cleanUrl.includes("/api/predict")) {
-    // Gradio v3/v4 /api/predict format
+  // Legacy Gradio v3 /api/predict format
+  if (cleanUrl.includes("/api/predict")) {
     const res = await fetch(cleanUrl, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: buildHfHeaders(hfToken, { "Content-Type": "application/json" }),
       body: JSON.stringify({
         data: [
           `data:audio/wav;base64,${refAudioBase64}`,
@@ -599,7 +1005,6 @@ export async function synthesizeWithCustomZeroShotEndpoint({
 
   // Standard REST Zero-Shot Cloning contract:
   // POST { ref_audio_base64, ref_text, target_text, speed, language }
-  // Accepts either raw audio/wav binary OR JSON { audio_base64 | wav_base64 | audio_url }
   const postUrl = cleanUrl.endsWith("/clone") || cleanUrl.endsWith("/tts") || cleanUrl.includes("/api/")
     ? cleanUrl
     : `${cleanUrl}/tts_clone`;
@@ -608,7 +1013,7 @@ export async function synthesizeWithCustomZeroShotEndpoint({
   try {
     res = await fetch(postUrl, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: buildHfHeaders(hfToken, { "Content-Type": "application/json" }),
       body: JSON.stringify({
         ref_audio_base64: refAudioBase64,
         ref_text: refText || "",
@@ -618,10 +1023,9 @@ export async function synthesizeWithCustomZeroShotEndpoint({
       })
     });
     if (res.status === 404 && postUrl !== cleanUrl) {
-      // Retry root endpoint directly
       res = await fetch(cleanUrl, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildHfHeaders(hfToken, { "Content-Type": "application/json" }),
         body: JSON.stringify({
           ref_audio_base64: refAudioBase64,
           ref_text: refText || "",

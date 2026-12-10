@@ -502,8 +502,50 @@ function buildFullCatalog() {
           }
           catalog.push(item);
 
-          // Insert featured high-fidelity Senior Male voice ("Don Rafael · Voz Sabia y Cálida") right after Coco
+          // Insert featured Senior Male Bible voice ("Voz para Biblia Don David") + ("Don Rafael · Voz Sabia y Cálida") right after Coco
           if (pid === 'c0750aac') {
+            catalog.push({
+              id: 'voz-biblia-don-david',
+              noizVoiceId: null,
+              cloned_voice_id: null,
+              name: 'Voz para Biblia Don David',
+              displayNameClean: 'Voz para Biblia Don David',
+              subtitle: 'Voz masculina madura y serena con gran temple, dicción pausada y resonancia cálida. Ideal para libros bíblicos (Proverbios), reflexiones espirituales y audiolibros.',
+              shortName: 'es-ES-AlvaroNeural',
+              piperModelId: 'es_ES-davefx-medium',
+              piperSpeakerId: 0,
+              language: 'es',
+              locale: 'es-ES',
+              country: 'España / Bíblico',
+              flag: '📖',
+              gender: 'Masculino',
+              age: 'Mayor',
+              styles: ['Tranquilo', 'Cálido', 'Profundo', 'Suave'],
+              labels: ['Español', 'Mayor', 'Abuelo', 'Calmado', 'Sereno', 'Con temple', 'Cálido', 'Narrativo / Bíblico', 'Barítono profundo', 'Proverbios', 'Audiolibro'],
+              scene: ['Audiolibro', 'Bíblico', 'Reflexión'],
+              emotion: ['Calma', 'Sereno'],
+              category: 'featured',
+              featuredImage: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=600&auto=format&fit=crop&q=80',
+              avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=240&auto=format&fit=crop&q=80',
+              realAudioUrl: './voces_descargadas/voz_biblia_don_david_ref.mp3',
+              fallbackAudioUrl: './voces_descargadas/voz_biblia_don_david_ref.mp3',
+              hasReferenceAudio: true,
+              isRecommendedBookVoice: true,
+              isCustom: true,
+              emotionalIntensity: 0.55,
+              sentencePauseSec: 0.45,
+              paragraphPauseSec: 0.85,
+              pitch: '-19Hz',
+              rate: '-9%',
+              dspProfile: 'biblico_david',
+              plays: '41.2k',
+              likes: 589,
+              isRealNoiz: true,
+              voiceType: 'biblical-master',
+              refText: 'Las cosas de mañana en adelante, y las de ayer para atrás, las harás hoy, las has hecho hoy. ¿Qué importancia tiene que alguien no lo entienda? Que se alegre también así, y que aunque no encuentre la respuesta, prefiera encontrarte a ti a encontrar la respuesta sin encontrarte a ti. No hablaré de mi primera infancia, ¿para qué?, si de ella no queda ni rastro en mi memoria. Pero sí hablaré de mi niñez, pues aun siendo niño, experimenté miserias y engaños, ya que se me proponía como norma de buen vivir obedecer a mis preceptores, que me amonestaban para lograr sobresalir en el arte de la palabra y alcanzar así renombre mundano. Si era perezoso en aprender me pegaban, pero di por fortuna con hombres que creían en Dios. De ellos aprendí que tú, Señor, eres grande, y que aunque no te veamos, nos escuchas y vienes en nuestra ayuda.',
+              sampleText: 'Proverbios, capítulo 1.\nLos proverbios de Salomón, hijo de David, rey de Israel: para aprender sabiduría y doctrina, para conocer razones prudentes, para recibir el consejo de prudencia, justicia, juicio y equidad. El principio de la sabiduría es el temor del Señor.'
+            });
+
             catalog.push({
               id: 'don-rafael-mayor',
               noizVoiceId: '4439e68a',
@@ -528,6 +570,7 @@ function buildFullCatalog() {
               avatar: 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=240&auto=format&fit=crop&q=80',
               realAudioUrl: './voces_descargadas/don_rafael_mayor_muestra.mp3',
               fallbackAudioUrl: './voces_descargadas/don_rafael_mayor_muestra.mp3',
+              isRecommendedBookVoice: true,
               pitch: '-10Hz',
               rate: '-9%',
               dspProfile: 'warm_elder',

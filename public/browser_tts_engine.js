@@ -157,6 +157,9 @@ export function resolvePiperVoiceSpec(voice) {
   }
 
   // Specific iconic voices mapping for maximum variety & accuracy
+  if (voice.id === "voz-biblia-don-david" || name.includes("don david")) {
+    return { modelId: "es_ES-davefx-medium", speakerId: 0 }; // Mature serene Spanish baritone
+  }
   if (voice.id === "don-rafael-mayor" || name.includes("don rafael")) {
     return { modelId: "es_ES-davefx-medium", speakerId: 0 }; // Rich warm senior male timbre
   }
@@ -425,6 +428,8 @@ export async function synthesizeInBrowser({
   dspProfile = "natural",
   emotionalIntensity = 0.8,
   acousticProfile = null,
+  sentencePauseSec = null,
+  paragraphPauseSec = null,
   onProgress
 }) {
   const cleanText = preprocessExpressiveText(text);
@@ -433,13 +438,22 @@ export async function synthesizeInBrowser({
   const spec = resolvePiperVoiceSpec(voice);
   const { session, config } = await getOrCreateSession(spec.modelId, onProgress);
 
-  // Split long text into clean chunks (sentences) to keep inference fast & crisp
-  const sentences = splitIntoChunks(cleanText, 240);
   const sampleRate = config.audio.sample_rate || 22050;
+  const isBiblical = dspProfile === "biblico_david" || (voice && voice.id === "voz-biblia-don-david");
+  const effSentencePause = typeof sentencePauseSec === "number"
+    ? sentencePauseSec
+    : (voice && voice.sentencePauseSec) || (isBiblical ? 0.45 : 0.18);
+  const effParagraphPause = typeof paragraphPauseSec === "number"
+    ? paragraphPauseSec
+    : (voice && voice.paragraphPauseSec) || (isBiblical ? 0.85 : 0.40);
+
+  // Preserve paragraph breaks (\n) so we insert 0.85s pauses on paragraph breaks and 0.45s on inline sentences!
+  const paragraphs = text
+    .split(/\n+/)
+    .map(p => preprocessExpressiveText(p))
+    .filter(Boolean);
 
   // Convert pitchHz (-45 to +55) to semitone playback factor
-  // Key acoustic trick: multiply Piper's neural length_scale by pitchFactor so when WebAudio resamples at playbackRate = pitchFactor,
-  // the pitch/formants shift naturally (Child / Teen / Elder) WITHOUT speeding up or slowing down the speech!
   const semitones = Math.max(-6, Math.min(7, pitchHz / 7.5));
   const pitchFactor = Math.pow(2, semitones / 12);
 
@@ -453,28 +467,35 @@ export async function synthesizeInBrowser({
   const noiseW = config.inference.noise_w || 0.8;
 
   const pcmChunks = [];
-  const pauseSamples = new Float32Array(Math.floor(sampleRate * 0.16)); // 160ms natural pause between sentences
+  // Scale silence samples by pitchFactor so after WebAudio resampling at playbackRate=pitchFactor, the real pause duration matches effSentencePause / effParagraphPause exactly!
+  const sentencePauseSamples = new Float32Array(Math.floor(sampleRate * effSentencePause * pitchFactor));
+  const paragraphPauseSamples = new Float32Array(Math.floor(sampleRate * effParagraphPause * pitchFactor));
 
-  for (let i = 0; i < sentences.length; i++) {
-    const phonemeIds = await phonemizeText(sentences[i], config.espeak.voice);
-    if (!phonemeIds || phonemeIds.length === 0) continue;
+  for (let pIdx = 0; pIdx < paragraphs.length; pIdx++) {
+    const sentences = splitIntoChunks(paragraphs[pIdx], 240);
+    for (let i = 0; i < sentences.length; i++) {
+      const phonemeIds = await phonemizeText(sentences[i], config.espeak.voice);
+      if (!phonemeIds || phonemeIds.length === 0) continue;
 
-    const feeds = {
-      input: new ortModule.Tensor("int64", BigInt64Array.from(phonemeIds.map(BigInt)), [1, phonemeIds.length]),
-      input_lengths: new ortModule.Tensor("int64", BigInt64Array.from([BigInt(phonemeIds.length)]), [1]),
-      scales: new ortModule.Tensor("float32", Float32Array.from([effectiveNoiseScale, effectiveLengthScale, noiseW]), [3])
-    };
+      const feeds = {
+        input: new ortModule.Tensor("int64", BigInt64Array.from(phonemeIds.map(BigInt)), [1, phonemeIds.length]),
+        input_lengths: new ortModule.Tensor("int64", BigInt64Array.from([BigInt(phonemeIds.length)]), [1]),
+        scales: new ortModule.Tensor("float32", Float32Array.from([effectiveNoiseScale, effectiveLengthScale, noiseW]), [3])
+      };
 
-    if (config.num_speakers > 1 || (config.speaker_id_map && Object.keys(config.speaker_id_map).length > 0)) {
-      const sid = Math.min(spec.speakerId || 0, Math.max(0, (config.num_speakers || 1) - 1));
-      feeds.sid = new ortModule.Tensor("int64", BigInt64Array.from([BigInt(sid)]), [1]);
+      if (config.num_speakers > 1 || (config.speaker_id_map && Object.keys(config.speaker_id_map).length > 0)) {
+        const sid = Math.min(spec.speakerId || 0, Math.max(0, (config.num_speakers || 1) - 1));
+        feeds.sid = new ortModule.Tensor("int64", BigInt64Array.from([BigInt(sid)]), [1]);
+      }
+
+      const out = await session.run(feeds);
+      pcmChunks.push(out.output.data);
+      if (i < sentences.length - 1) {
+        pcmChunks.push(sentencePauseSamples);
+      }
     }
-
-    const out = await session.run(feeds);
-    const floatData = out.output.data;
-    pcmChunks.push(floatData);
-    if (i < sentences.length - 1) {
-      pcmChunks.push(pauseSamples);
+    if (pIdx < paragraphs.length - 1) {
+      pcmChunks.push(paragraphPauseSamples);
     }
   }
 
@@ -574,8 +595,30 @@ async function applyAcousticDsp(pcmFloat32, sampleRate, pitchFactor, dspProfile,
 
   let lastNode = source;
 
-  // Specialized multi-band chain for Warm Senior Male ("Don Rafael" / 65-75 y/o chest resonance)
-  if (dspProfile === "warm_elder") {
+  // Specialized studio chain for "Voz para Biblia Don David" (Timbre Cálido de Estudio: 120-220Hz +2.5dB, 2.5-3.5kHz +1.5dB, >7kHz -2dB)
+  if (dspProfile === "biblico_david") {
+    const chestWarmth = offlineCtx.createBiquadFilter();
+    chestWarmth.type = "peaking";
+    chestWarmth.frequency.value = 170;
+    chestWarmth.Q.value = 0.9;
+    chestWarmth.gain.value = 2.5;
+
+    const vocalPresence = offlineCtx.createBiquadFilter();
+    vocalPresence.type = "peaking";
+    vocalPresence.frequency.value = 3000;
+    vocalPresence.Q.value = 1.0;
+    vocalPresence.gain.value = 1.5;
+
+    const deSibilance = offlineCtx.createBiquadFilter();
+    deSibilance.type = "highshelf";
+    deSibilance.frequency.value = 7000;
+    deSibilance.gain.value = -2.0;
+
+    lastNode.connect(chestWarmth);
+    chestWarmth.connect(vocalPresence);
+    vocalPresence.connect(deSibilance);
+    lastNode = deSibilance;
+  } else if (dspProfile === "warm_elder") {
     const chestResonance = offlineCtx.createBiquadFilter();
     chestResonance.type = "lowshelf";
     chestResonance.frequency.value = 165;

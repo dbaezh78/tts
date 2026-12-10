@@ -8,7 +8,7 @@
 //  5. IndexedDB Reference Audio Vault (blobs + compressed base64 persistence)
 // ============================================================================
 
-import { audioBufferToWavBlob } from "./browser_tts_engine.js";
+import { audioBufferToWavBlob } from "./browser_tts_engine.js?v=3.3";
 
 const REF_DB_NAME = "NoizStudioVoiceVaultDB";
 const REF_STORE_NAME = "reference_audios";

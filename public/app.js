@@ -27,7 +27,7 @@ import {
   saveAudioBlobToDB,
   getAudioBlobFromDB,
   audioBufferToWavBlob
-} from "./browser_tts_engine.js?v=3.2";
+} from "./browser_tts_engine.js?v=3.3";
 
 import {
   saveReferenceAudioToVault,
@@ -40,7 +40,21 @@ import {
   cloneVoiceOnNoizApi,
   synthesizeWithNoizApi,
   synthesizeWithCustomZeroShotEndpoint
-} from "./voice_cloning_engine.js?v=3.2";
+} from "./voice_cloning_engine.js?v=3.3";
+
+import {
+  EXPORT_PRESETS,
+  estimateExportSize,
+  formatBytesLabel,
+  convertBlobToPreset,
+  stitchBookChunksToSingleAudio,
+  smartChunkBookText,
+  saveBookMeta,
+  loadBookMeta,
+  saveBookChunkBlob,
+  loadAllBookChunks,
+  clearBookCheckpoint
+} from "./book_and_mp3_engine.js?v=3.3";
 
 // ============================================================================
 // 1. FIREBASE INITIALIZATION (dbaeztts / project-526674425669)
@@ -79,18 +93,19 @@ function loadLocalUserData() {
   } catch (_) {}
   return {
     favorites: [
+      "voz-biblia-don-david",
       "noiz-c0750aac",
       "don-rafael-mayor",
       "noiz-b0a1531a",
       "noiz-217fe9eb",
-      "noiz-212d0ec6",
-      "noiz-5449d91f"
+      "noiz-212d0ec6"
     ],
     customVoices: [],
     voiceOverrides: {}, // voiceId -> { hasReferenceAudio, cloned_voice_id, refText, acousticProfile, pitch, rate, dspProfile }
     history: [],
     noizApiKey: "",
-    customCloneEndpoint: ""
+    customCloneEndpoint: "",
+    exportPreset: "mp3-64"
   };
 }
 
@@ -112,7 +127,8 @@ function saveLocalUserData() {
         hasBlobInDB: Boolean(h.hasBlobInDB)
       })),
       noizApiKey: state.noizApiKey || "",
-      customCloneEndpoint: state.customCloneEndpoint || ""
+      customCloneEndpoint: state.customCloneEndpoint || "",
+      exportPreset: state.exportPreset || "mp3-64"
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
   } catch (e) {
@@ -137,7 +153,14 @@ const state = {
   activeEmotionJson: "",
   activeEmotionPitchMod: 0,
   activeEmotionRateMod: 0,
-  outputFormat: "wav",
+  outputFormat: "mp3",
+  exportPreset: "mp3-64",
+  bookModeActive: false,
+  bookQueue: {
+    running: false,
+    paused: false,
+    cancelled: false
+  },
   activeModalTab: "explore",
   targetDialogueBlockIndex: null,
   dialogueBlocks: [],
@@ -428,7 +451,7 @@ function applyVoiceOverridesToCatalog() {
 
 async function initCatalog() {
   try {
-    const res = await fetch("./catalog.json?v=3.2", { cache: "no-store" });
+    const res = await fetch("./catalog.json?v=3.3", { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status} al cargar catalog.json`);
     const data = await res.json();
 
@@ -439,6 +462,11 @@ async function initCatalog() {
     state.history = localUD.history || [];
     state.noizApiKey = localUD.noizApiKey || "";
     state.customCloneEndpoint = localUD.customCloneEndpoint || "";
+    state.exportPreset = localUD.exportPreset || "mp3-64";
+    state.outputFormat = (EXPORT_PRESETS[state.exportPreset] || EXPORT_PRESETS["mp3-64"]).ext;
+
+    const exportSelect = document.getElementById("exportQualitySelect");
+    if (exportSelect) exportSelect.value = state.exportPreset;
 
     const vaultIds = await listVaultVoiceIds();
     state.vaultVoiceIds = new Set(vaultIds);
@@ -446,15 +474,17 @@ async function initCatalog() {
     updateApiKeyBadge();
     updateCustomEndpointUI();
 
-    state.voices = [...state.customVoices, ...(data.voices || [])];
+    const catalogVoices = data.voices || [];
+    const customIds = new Set(state.customVoices.map(v => v.id));
+    state.voices = [...state.customVoices, ...catalogVoices.filter(v => !customIds.has(v.id))];
     applyVoiceOverridesToCatalog();
 
     document.getElementById("navTotalVoicesCount").textContent = state.voices.length;
     await refreshCachedModelsStatus();
 
     const defaultVoice =
+      state.voices.find(v => v.id === "voz-biblia-don-david") ||
       state.voices.find(v => v.noizVoiceId === "c0750aac") ||
-      state.voices.find(v => v.id === "don-rafael-mayor") ||
       state.voices[0];
 
     if (defaultVoice) {
@@ -470,6 +500,8 @@ async function initCatalog() {
     renderHistory();
     renderDownloadableModels();
     refreshActiveVoiceCloneBadge();
+    refreshTextMetricsAndEstimates();
+    await checkSavedBookCheckpoint();
   } catch (err) {
     console.error("Failed to load catalog.json:", err);
     showToast("Error cargando catalog.json: " + err.message);
@@ -570,7 +602,18 @@ function selectActiveVoice(voice, closeAfter = true) {
     dspSelect.value = "natural";
   }
 
+  // Apply voice-specific emotional intensity (e.g. 0.55 Serena for Voz para Biblia Don David)
+  const emoSlider = document.getElementById("emoIntensityRange");
+  const emoLabel = document.getElementById("emoIntensityLabel");
+  if (emoSlider && emoLabel) {
+    const targetEmo = typeof voice.emotionalIntensity === "number" ? Math.round(voice.emotionalIntensity * 100) : 80;
+    emoSlider.value = targetEmo;
+    const val = (targetEmo / 100).toFixed(2);
+    emoLabel.textContent = `${val >= 0.7 ? "Alta" : val >= 0.45 ? "Media / Serena" : "Baja"} (${val})`;
+  }
+
   refreshActiveVoiceCloneBadge();
+  refreshTextMetricsAndEstimates();
 
   if (closeAfter) {
     document.getElementById("voiceSelectorModal").classList.add("hidden");
@@ -1023,6 +1066,25 @@ async function synthesizeMainText() {
     return;
   }
 
+  // Automatically route long texts (> 2,200 chars) or active Book Mode through the Resumable Book Queue + MP3 Stitcher!
+  const chunksPreview = smartChunkBookText(text, {
+    chapterPauseSec: 0.85,
+    paragraphPauseSec: voice.paragraphPauseSec || 0.45
+  });
+  if (text.length > 2200 || (state.bookModeActive && chunksPreview.length > 1)) {
+    await runBookSynthesisQueue({
+      fullText: text,
+      chunks: chunksPreview,
+      voice,
+      pitchHz: finalHz,
+      ratePct: finalPct,
+      dspProfile,
+      emoIntensity,
+      startIndex: 0
+    });
+    return;
+  }
+
   const btn = document.getElementById("btnSynthesizeMain");
   const btnText = document.getElementById("btnSynthesizeText");
   const studioBadge = document.getElementById("activeCloneStatusBadge");
@@ -1040,7 +1102,21 @@ async function synthesizeMainText() {
       onStatusUpdate: (mode, label) => updateCloneStatusBadge(studioBadge, mode, label)
     });
 
-    await finalizeGeneratedBlob(res.blob, text, voice, res.engineLabel, res.ext);
+    // Encode to user's selected Export Quality Preset (MP3 64kbps / MP3 128kbps / WAV PCM)
+    let finalBlob = res.blob;
+    let finalExt = res.ext;
+    let finalEngineLabel = res.engineLabel;
+    const preset = EXPORT_PRESETS[state.exportPreset] || EXPORT_PRESETS["mp3-64"];
+
+    if (preset.ext === "mp3" && res.ext !== "mp3") {
+      btnText.textContent = `Codificando MP3 (${preset.kbps} kbps)...`;
+      const encoded = await convertBlobToPreset(res.blob, state.exportPreset);
+      finalBlob = encoded.blob;
+      finalExt = "mp3";
+      finalEngineLabel = `${res.engineLabel} · MP3 ${preset.kbps}kbps`;
+    }
+
+    await finalizeGeneratedBlob(finalBlob, text, voice, finalEngineLabel, finalExt);
   } catch (err) {
     setEngineProgress(false);
     console.error("Synthesis error:", err);
@@ -1051,7 +1127,7 @@ async function synthesizeMainText() {
   }
 }
 
-async function finalizeGeneratedBlob(blob, text, voice, engineLabel, ext = "wav") {
+async function finalizeGeneratedBlob(blob, text, voice, engineLabel, ext = "mp3") {
   const id = `gen-${Date.now()}`;
   const safeName = (voice.displayNameClean || voice.name || "voz")
     .replace(/[^a-zA-Z0-9_-]/g, "_")
@@ -1064,6 +1140,7 @@ async function finalizeGeneratedBlob(blob, text, voice, engineLabel, ext = "wav"
   const objectUrl = URL.createObjectURL(blob);
   state.blobUrlMap.set(id, objectUrl);
 
+  const prettySize = formatBytesLabel(blob.size);
   const entry = {
     id,
     text: text.slice(0, 400),
@@ -1074,6 +1151,7 @@ async function finalizeGeneratedBlob(blob, text, voice, engineLabel, ext = "wav"
     audioUrl: objectUrl,
     blob,
     sizeKB: Math.round((blob.size / 1024) * 10) / 10,
+    sizeLabel: prettySize,
     createdAt: new Date().toISOString(),
     hasBlobInDB: true
   };
@@ -1087,19 +1165,272 @@ async function finalizeGeneratedBlob(blob, text, voice, engineLabel, ext = "wav"
   card.classList.remove("hidden");
   document.getElementById("resultSourceBadge").textContent = `✓ ${engineLabel}`;
   document.getElementById("resultVoiceTitle").textContent = entry.voiceName;
-  document.getElementById("resultFilePathLabel").textContent = `${filename} · ${entry.sizeKB} KB · Guardado en tu navegador`;
+  document.getElementById("resultFilePathLabel").textContent = `${filename} · ${prettySize} · Guardado en IndexedDB`;
 
   const dlBtn = document.getElementById("btnDownloadMp3");
   dlBtn.href = objectUrl;
   dlBtn.download = filename;
-  dlBtn.textContent = `⬇ Descargar ${ext.toUpperCase()} (${entry.sizeKB} KB)`;
+  dlBtn.textContent = `⬇ Descargar ${ext.toUpperCase()} (${prettySize})`;
 
   const mainAudio = document.getElementById("mainAudioElement");
   mainAudio.src = objectUrl;
   mainAudio.play().catch(() => {});
   drawWaveformAnimation(mainAudio);
 
-  showToast(`✓ Audio listo (${entry.sizeKB} KB) · ${engineLabel}`);
+  showToast(`✓ Audio listo (${prettySize} · ${ext.toUpperCase()}) · ${engineLabel}`);
+}
+
+// ============================================================================
+// 9B. MODO LIBRO / TEXTO LARGO (SMART CHUNKING + RESUMABLE QUEUE + MP3 STITCHING)
+// ============================================================================
+const PROVERBIOS_SAMPLE_TEXT = `Proverbios 1
+Los proverbios de Salomón, hijo de David, rey de Israel:
+Para entender sabiduría y doctrina, para conocer razones prudentes, para recibir el consejo de prudencia, justicia, juicio y equidad; para dar sagacidad a los simples, y a los jóvenes inteligencia y cordura.
+Oirá el sabio, y aumentará el saber, y el entendido adquirirá consejo, para entender proverbio y declaración, palabras de sabios, y sus dichos profundos.
+El principio de la sabiduría es el temor del Señor; los insensatos desprecian la sabiduría y la enseñanza.
+Oye, hijo mío, la instrucción de tu padre, y no desprecies la dirección de tu madre; porque adorno de gracia serán a tu cabeza, y collares a tu cuello.
+
+Proverbios 2
+Hijo mío, si recibieres mis palabras, y mis mandamientos guardares dentro de ti, haciendo estar atento tu oído a la sabiduría; si inclinares tu corazón a la prudencia, si clamares a la inteligencia, y a la prudencia dieres tu voz; si como a la plata la buscares, y la escudriñares como a tesoros, entonces entenderás el temor del Señor, y hallarás el conocimiento de Dios.
+Porque el Señor da la sabiduría, y de su boca viene el conocimiento y la inteligencia. Él provee de sana sabiduría a los rectos; es escudo a los que caminan rectamente.
+
+Proverbios 3
+Hijo mío, no te olvides de mi ley, y tu corazón guarde mis mandamientos; porque largura de días y años de vida y paz te aumentarán.
+Nunca se aparten de ti la misericordia y la verdad; átalas a tu cuello, escríbelas en la tabla de tu corazón; y hallarás gracia y buena opinión ante los ojos de Dios y de los hombres.
+Fíate del Señor de todo tu corazón, y no te apoyes en tu propia prudencia. Reconócelo en todos tus caminos, y él enderezará tus veredas.
+Bienaventurado el hombre que halla la sabiduría, y que obtiene la inteligencia; porque su ganancia es mejor que la ganancia de la plata, y sus frutos más que el oro fino.`;
+
+function refreshTextMetricsAndEstimates() {
+  const input = document.getElementById("ttsTextInput");
+  if (!input) return;
+  const text = input.value || "";
+  const len = text.length;
+  const charCountEl = document.getElementById("charCount");
+  if (charCountEl) charCountEl.textContent = len.toLocaleString("es-ES");
+
+  const ratePct = parseInt(document.getElementById("rateRange")?.value || "0", 10) || 0;
+  const speed = 1 + ratePct / 100;
+  const est = estimateExportSize(Math.max(1, len), state.exportPreset, speed);
+
+  const inlineEst = document.getElementById("inlineEstSizeBadge");
+  if (inlineEst) {
+    inlineEst.textContent = `Est: ${est.durationLabel} (${est.sizeLabel} ${est.preset.ext.toUpperCase()} ${est.preset.kbps}k)`;
+  }
+  const settingsEst = document.getElementById("settingsEstimatedSizeLabel");
+  if (settingsEst) {
+    settingsEst.textContent = `${est.sizeLabel} (${est.durationLabel})`;
+  }
+
+  // Auto-activate Book Mode when text > 4,500 chars
+  if (len > 4500 && !state.bookModeActive) {
+    setBookModeVisible(true);
+  }
+
+  const charModeTag = document.getElementById("charModeTag");
+  if (charModeTag) {
+    charModeTag.textContent = len > 4500 ? "📖 Modo Libro Activo (Sin límite)" : "Sin límite · Libro Ready";
+  }
+
+  // Update Book Mode panel chunk & chapter stats
+  const chunks = smartChunkBookText(text);
+  const chapters = new Set(chunks.map(c => c.chapterTitle)).size;
+  const chunkEl = document.getElementById("bookChunkCountLabel");
+  const chapEl = document.getElementById("bookChapterCountLabel");
+  const sizeEl = document.getElementById("bookEstSizeLabel");
+  if (chunkEl) chunkEl.textContent = chunks.length;
+  if (chapEl) chapEl.textContent = Math.max(1, chapters);
+  if (sizeEl) sizeEl.textContent = `${est.sizeLabel} (${est.preset.ext.toUpperCase()} ${est.preset.kbps}kbps · ${est.durationLabel})`;
+}
+
+function setBookModeVisible(visible) {
+  state.bookModeActive = Boolean(visible);
+  const panel = document.getElementById("bookModePanel");
+  if (panel) panel.classList.toggle("hidden", !visible);
+  if (visible) {
+    refreshTextMetricsAndEstimates();
+  }
+}
+
+async function checkSavedBookCheckpoint() {
+  const meta = await loadBookMeta();
+  const banner = document.getElementById("bookResumeBanner");
+  if (!banner) return;
+  if (meta && meta.totalChunks > 0 && meta.completedCount < meta.totalChunks) {
+    banner.classList.remove("hidden");
+    document.getElementById("bookResumeTitle").textContent = `♻️ Libro en pausa detectado (${meta.voiceName})`;
+    document.getElementById("bookResumeSubtitle").textContent =
+      `${meta.completedCount} de ${meta.totalChunks} bloques guardados en IndexedDB · Último capítulo: ${meta.lastChapter || "Inicio"}`;
+  } else {
+    banner.classList.add("hidden");
+  }
+}
+
+async function runBookSynthesisQueue({
+  fullText,
+  chunks,
+  voice,
+  pitchHz,
+  ratePct,
+  dspProfile,
+  emoIntensity,
+  startIndex = 0
+}) {
+  if (state.bookQueue.running) {
+    showToast("Ya hay un libro en procesamiento. Pausa o cancela primero.");
+    return;
+  }
+
+  setBookModeVisible(true);
+  state.bookQueue = { running: true, paused: false, cancelled: false };
+
+  const queueCard = document.getElementById("bookQueueCard");
+  const statusTitle = document.getElementById("bookQueueStatusTitle");
+  const chapterHint = document.getElementById("bookQueueChapterHint");
+  const pctBadge = document.getElementById("bookQueuePercentBadge");
+  const fillBar = document.getElementById("bookQueueProgressFill");
+  const etaLabel = document.getElementById("bookQueueEtaLabel");
+  const btnPause = document.getElementById("btnPauseBookQueue");
+  const btnResume = document.getElementById("btnResumeBookQueue");
+  const mainBtn = document.getElementById("btnSynthesizeMain");
+  const mainBtnTxt = document.getElementById("btnSynthesizeText");
+
+  queueCard.classList.remove("hidden");
+  btnPause.classList.remove("hidden");
+  btnResume.classList.add("hidden");
+  mainBtn.disabled = true;
+  mainBtnTxt.textContent = "📖 Procesando Libro...";
+
+  if (startIndex === 0) {
+    await clearBookCheckpoint();
+  }
+
+  await saveBookMeta({
+    fullText,
+    chunksMeta: chunks.map(c => ({ index: c.index, chapterTitle: c.chapterTitle, pauseAfterSec: c.pauseAfterSec, text: c.text })),
+    totalChunks: chunks.length,
+    completedCount: startIndex,
+    voiceId: voice.id,
+    voiceName: voice.name,
+    pitchHz,
+    ratePct,
+    dspProfile,
+    emoIntensity,
+    exportPreset: state.exportPreset,
+    lastChapter: chunks[startIndex]?.chapterTitle || "Inicio"
+  });
+
+  const chunkDurationsMs = [];
+  const total = chunks.length;
+
+  try {
+    for (let i = startIndex; i < total; i++) {
+      // Wait cleanly while paused
+      while (state.bookQueue.paused && !state.bookQueue.cancelled) {
+        statusTitle.textContent = `⏸ Libro pausado en bloque ${i + 1} de ${total} (progreso guardado en IndexedDB)`;
+        await new Promise(r => setTimeout(r, 350));
+      }
+
+      if (state.bookQueue.cancelled) {
+        statusTitle.textContent = "✕ Procesamiento de libro cancelado.";
+        showToast("Procesamiento de libro cancelado.");
+        await checkSavedBookCheckpoint();
+        return;
+      }
+
+      const chunk = chunks[i];
+      const pct = Math.round((i / total) * 95);
+      statusTitle.textContent = `📖 Procesando bloque ${i + 1} de ${total} · ${chunk.chapterTitle}`;
+      chapterHint.textContent = `"${chunk.text.slice(0, 95)}..."`;
+      pctBadge.textContent = `${pct}%`;
+      fillBar.style.width = `${pct}%`;
+
+      const t0 = performance.now();
+      const res = await synthesizeVoiceAudio({
+        text: chunk.text,
+        voice,
+        pitchHz,
+        ratePct,
+        dspProfile,
+        emoIntensity
+      });
+      const elapsed = performance.now() - t0;
+      chunkDurationsMs.push(elapsed);
+
+      // Persist chunk immediately to IndexedDB
+      await saveBookChunkBlob(i, {
+        index: i,
+        chapterTitle: chunk.chapterTitle,
+        pauseAfterSec: chunk.pauseAfterSec,
+        blob: res.blob
+      });
+
+      await saveBookMeta({
+        fullText,
+        chunksMeta: chunks.map(c => ({ index: c.index, chapterTitle: c.chapterTitle, pauseAfterSec: c.pauseAfterSec, text: c.text })),
+        totalChunks: total,
+        completedCount: i + 1,
+        voiceId: voice.id,
+        voiceName: voice.name,
+        pitchHz,
+        ratePct,
+        dspProfile,
+        emoIntensity,
+        exportPreset: state.exportPreset,
+        lastChapter: chunk.chapterTitle
+      });
+
+      // Rolling ETA calculation
+      const avgMs = chunkDurationsMs.reduce((a, b) => a + b, 0) / chunkDurationsMs.length;
+      const remainingSec = Math.max(0, Math.round(((total - (i + 1)) * avgMs) / 1000));
+      const etaMins = Math.floor(remainingSec / 60);
+      const etaSecs = remainingSec % 60;
+      etaLabel.textContent = remainingSec > 0 ? `ETA restante: ${etaMins}m ${etaSecs}s` : "Uniendo audio final...";
+      const donePct = Math.round(((i + 1) / total) * 95);
+      pctBadge.textContent = `${donePct}%`;
+      fillBar.style.width = `${donePct}%`;
+    }
+
+    // Stitch ALL chunks into ONE continuous lightweight MP3/WAV file!
+    statusTitle.textContent = `🎧 Uniendo ${total} bloques y codificando audio continuo...`;
+    const allChunkRecords = await loadAllBookChunks(total);
+    const stitched = await stitchBookChunksToSingleAudio(
+      allChunkRecords,
+      state.exportPreset,
+      (curr, tot, msg) => {
+        statusTitle.textContent = `🎧 ${msg} (${curr}/${tot})`;
+        const p = 95 + Math.round((curr / tot) * 5);
+        pctBadge.textContent = `${p}%`;
+        fillBar.style.width = `${p}%`;
+      }
+    );
+
+    pctBadge.textContent = "100%";
+    fillBar.style.width = "100%";
+    statusTitle.textContent = `✓ ¡Libro completo unido! (${formatBytesLabel(stitched.blob.size)} · ${stitched.ext.toUpperCase()} ${stitched.preset.kbps}kbps)`;
+    etaLabel.textContent = "Completado ✓";
+
+    await clearBookCheckpoint();
+    await checkSavedBookCheckpoint();
+
+    const firstChap = chunks[0]?.chapterTitle || "Libro";
+    await finalizeGeneratedBlob(
+      stitched.blob,
+      `[${firstChap} · ${total} bloques] ${fullText.slice(0, 320)}`,
+      voice,
+      `Modo Libro (${total} bloques · ${stitched.ext.toUpperCase()} ${stitched.preset.kbps}kbps)`,
+      stitched.ext
+    );
+  } catch (err) {
+    console.error("Book queue error:", err);
+    statusTitle.textContent = `⚠️ Error en cola: ${err.message}`;
+    showToast(`Error en Modo Libro: ${err.message}`);
+    await checkSavedBookCheckpoint();
+  } finally {
+    state.bookQueue.running = false;
+    state.bookQueue.paused = false;
+    mainBtn.disabled = false;
+    mainBtnTxt.textContent = "Speak It · Generar Voz";
+  }
 }
 
 // ============================================================================
@@ -1681,7 +2012,26 @@ async function exportDspWavFile() {
     source.buffer = decoded;
 
     let lastNode = source;
-    if (dspProfile === "warm_elder") {
+    if (dspProfile === "biblico_david") {
+      const chest = offlineCtx.createBiquadFilter();
+      chest.type = "peaking";
+      chest.frequency.value = 170;
+      chest.Q.value = 0.9;
+      chest.gain.value = 2.5;
+      const presence = offlineCtx.createBiquadFilter();
+      presence.type = "peaking";
+      presence.frequency.value = 3000;
+      presence.Q.value = 1.0;
+      presence.gain.value = 1.5;
+      const deSib = offlineCtx.createBiquadFilter();
+      deSib.type = "highshelf";
+      deSib.frequency.value = 7000;
+      deSib.gain.value = -2.0;
+      lastNode.connect(chest);
+      chest.connect(presence);
+      presence.connect(deSib);
+      lastNode = deSib;
+    } else if (dspProfile === "warm_elder") {
       const chest = offlineCtx.createBiquadFilter();
       chest.type = "lowshelf";
       chest.frequency.value = 165;
@@ -2017,13 +2367,119 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  // Output format pills
-  document.querySelectorAll(".format-pill").forEach(pill => {
-    pill.addEventListener("click", () => {
-      document.querySelectorAll(".format-pill").forEach(p => p.classList.remove("active"));
-      pill.classList.add("active");
-      state.outputFormat = pill.getAttribute("data-format");
+  // Export Quality & Weight Selector (MP3 64kbps / MP3 128kbps / WAV PCM)
+  const exportQualitySel = document.getElementById("exportQualitySelect");
+  if (exportQualitySel) {
+    exportQualitySel.addEventListener("change", () => {
+      state.exportPreset = exportQualitySel.value;
+      state.outputFormat = (EXPORT_PRESETS[state.exportPreset] || EXPORT_PRESETS["mp3-64"]).ext;
+      saveLocalUserData();
+      refreshTextMetricsAndEstimates();
+      const preset = EXPORT_PRESETS[state.exportPreset];
+      if (preset) showToast(`Calidad de exportación: ${preset.label} (${preset.detail})`);
     });
+  }
+
+  // Book Mode / Long Text Panel Controls
+  ["btnToggleBookModeSidebar", "btnToggleBookModeTop"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener("click", () => {
+        // Ensure studio view is active
+        document.querySelectorAll(".view-section").forEach(s => s.classList.remove("active"));
+        document.getElementById("view-studio").classList.add("active");
+        setBookModeVisible(!state.bookModeActive);
+      });
+    }
+  });
+
+  document.getElementById("btnCloseBookModePanel")?.addEventListener("click", () => {
+    setBookModeVisible(false);
+  });
+
+  // Upload .txt / .md book file into editor
+  const bookTxtInput = document.getElementById("bookTxtFileInput");
+  document.getElementById("btnUploadBookTxt")?.addEventListener("click", () => {
+    bookTxtInput.value = "";
+    bookTxtInput.click();
+  });
+  bookTxtInput?.addEventListener("change", async e => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    const textarea = document.getElementById("ttsTextInput");
+    textarea.value = text;
+    setBookModeVisible(true);
+    refreshTextMetricsAndEstimates();
+    const chunks = smartChunkBookText(text);
+    showToast(`📖 Libro "${file.name}" cargado (${text.length.toLocaleString("es-ES")} caracteres · ${chunks.length} bloques inteligentes).`);
+  });
+
+  // Load Proverbios 1-3 Sample
+  document.getElementById("btnLoadProverbiosSample")?.addEventListener("click", () => {
+    const textarea = document.getElementById("ttsTextInput");
+    textarea.value = PROVERBIOS_SAMPLE_TEXT;
+    const donDavid = state.voices.find(v => v.id === "voz-biblia-don-david");
+    if (donDavid) selectActiveVoice(donDavid, false);
+    setBookModeVisible(true);
+    refreshTextMetricsAndEstimates();
+    showToast("📜 Cargada muestra de Proverbios (Cap. 1–3) con Voz para Biblia Don David.");
+  });
+
+  // Recommended Biblical Voice button inside Book Mode
+  document.getElementById("btnSelectDonDavidForBook")?.addEventListener("click", () => {
+    const donDavid = state.voices.find(v => v.id === "voz-biblia-don-david");
+    if (donDavid) {
+      selectActiveVoice(donDavid, false);
+      showToast('📖 Activada "Voz para Biblia Don David" (-19Hz · 0.91x · Timbre Cálido de Estudio · Pausas 0.45s/0.85s).');
+    }
+  });
+
+  // Book Queue Pause / Resume / Cancel
+  document.getElementById("btnPauseBookQueue")?.addEventListener("click", () => {
+    state.bookQueue.paused = true;
+    document.getElementById("btnPauseBookQueue").classList.add("hidden");
+    document.getElementById("btnResumeBookQueue").classList.remove("hidden");
+    showToast("⏸ Cola de libro pausada. Tu progreso queda guardado en IndexedDB.");
+  });
+
+  document.getElementById("btnResumeBookQueue")?.addEventListener("click", () => {
+    state.bookQueue.paused = false;
+    document.getElementById("btnResumeBookQueue").classList.add("hidden");
+    document.getElementById("btnPauseBookQueue").classList.remove("hidden");
+    showToast("▶ Reanudando síntesis del libro...");
+  });
+
+  document.getElementById("btnCancelBookQueue")?.addEventListener("click", () => {
+    state.bookQueue.cancelled = true;
+    state.bookQueue.paused = false;
+  });
+
+  // Resume Saved Book Checkpoint after page reload
+  document.getElementById("btnResumeSavedBook")?.addEventListener("click", async () => {
+    const meta = await loadBookMeta();
+    if (!meta || !meta.chunksMeta) return;
+    document.getElementById("bookResumeBanner").classList.add("hidden");
+    const voice = state.voices.find(v => v.id === meta.voiceId) || state.selectedVoice || state.voices[0];
+    if (voice) selectActiveVoice(voice, false);
+    document.getElementById("ttsTextInput").value = meta.fullText || "";
+    refreshTextMetricsAndEstimates();
+    await runBookSynthesisQueue({
+      fullText: meta.fullText,
+      chunks: meta.chunksMeta,
+      voice,
+      pitchHz: meta.pitchHz || parseHz(voice.pitch),
+      ratePct: meta.ratePct || parsePct(voice.rate),
+      dspProfile: meta.dspProfile || voice.dspProfile || "biblico_david",
+      emoIntensity: meta.emoIntensity || 0.55,
+      startIndex: meta.completedCount || 0
+    });
+  });
+
+  document.getElementById("btnDiscardSavedBook")?.addEventListener("click", async () => {
+    await clearBookCheckpoint();
+    await checkSavedBookCheckpoint();
+    showToast("🗑️ Progreso de libro anterior descartado.");
   });
 
   // V2 Emotion Chips
@@ -2085,13 +2541,17 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  // Professional Script Templates (Includes Coco + Don Rafael!)
+  // Professional Script Templates (Includes Voz para Biblia Don David, Coco, Don Rafael!)
   document.querySelectorAll(".template-chip").forEach(chip => {
     chip.addEventListener("click", () => {
       const type = chip.getAttribute("data-template");
       const input = document.getElementById("ttsTextInput");
 
-      if (type === "coco") {
+      if (type === "don-david") {
+        const v = state.voices.find(x => x.id === "voz-biblia-don-david") || state.voices[0];
+        if (v) selectActiveVoice(v, false);
+        input.value = "Proverbios, capítulo 1.\nLos proverbios de Salomón, hijo de David, rey de Israel: para aprender sabiduría y doctrina, para conocer razones prudentes, para recibir el consejo de prudencia, justicia, juicio y equidad.\nEl principio de la sabiduría es el temor del Señor; los insensatos desprecian la sabiduría y la enseñanza.";
+      } else if (type === "coco") {
         const v = state.voices.find(x => x.noizVoiceId === "c0750aac") || state.voices[0];
         if (v) selectActiveVoice(v, false);
         input.value = "María madre de gracias, madre de piedad y misericordia, en la vida y en la muerte ampáranos gran señora. Amén. Oh Jesús mío, perdona nuestras culpas y pecados, líbranos del fuego del infierno, lleva al cielo a todas las almas.";
@@ -2129,7 +2589,7 @@ document.addEventListener("DOMContentLoaded", () => {
         showToast("🎬 Modo Diálogo Multi-Voz cargado (Narradora + Niña + Don Rafael).");
       }
 
-      document.getElementById("charCount").textContent = input.value.length;
+      refreshTextMetricsAndEstimates();
     });
   });
 
@@ -2138,7 +2598,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (state.selectedVoice && state.selectedVoice.sampleText) {
       const input = document.getElementById("ttsTextInput");
       input.value = state.selectedVoice.sampleText;
-      document.getElementById("charCount").textContent = input.value.length;
+      refreshTextMetricsAndEstimates();
     }
   });
 
@@ -2235,16 +2695,16 @@ document.addEventListener("DOMContentLoaded", () => {
     state.currentlyPlayingVoiceId = null;
   });
 
-  // Textarea counter & clear
+  // Textarea counter & clear (No character limit + live size estimation + auto Book Mode > 4500 chars)
   const ttsInput = document.getElementById("ttsTextInput");
   ttsInput.addEventListener("input", () => {
-    document.getElementById("charCount").textContent = ttsInput.value.length;
+    refreshTextMetricsAndEstimates();
   });
   document.getElementById("btnClearText").addEventListener("click", () => {
     ttsInput.value = "";
     state.dialogueBlocks = [];
     renderDialogueBlocks();
-    document.getElementById("charCount").textContent = "0";
+    refreshTextMetricsAndEstimates();
   });
 
   // Sliders in Right Inspector
@@ -2265,6 +2725,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const v = parseInt(rateRange.value, 10);
     const mult = (1 + v / 100).toFixed(2);
     document.getElementById("rateValueLabel").textContent = `${mult}x (${v >= 0 ? "+" : ""}${v}%)`;
+    refreshTextMetricsAndEstimates();
   });
 
   // Synthesize Main Button

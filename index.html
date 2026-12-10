@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css?v=3.2" />
+  <link rel="stylesheet" href="./styles.css?v=3.3" />
 </head>
 <body>
   <div class="app-shell">
@@ -37,6 +37,11 @@
         <button class="sidebar-nav-item active" data-view="studio">
           <span class="nav-icon">🎙️</span>
           <span>Text-to-Speech (Estudio)</span>
+        </button>
+        <button class="sidebar-nav-item" id="btnToggleBookModeSidebar">
+          <span class="nav-icon">📖</span>
+          <span>Modo Libro / Texto Largo</span>
+          <span class="nav-pill-tag" style="background:rgba(245,158,11,0.22); color:#fde68a;">Sin Límite</span>
         </button>
         <button class="sidebar-nav-item" id="btnAddDialogueMode">
           <span class="nav-icon">🎬</span>
@@ -110,9 +115,10 @@
           <span class="whats-new-pill" id="btnEmotionEnhanceTop">✨ Nuevo en V3: Etiquetas [Laugh], [Whisper], [Sigh] y Multi-Locutor</span>
         </div>
         <div class="topbar-actions">
+          <button class="btn-topbar-tool" id="btnToggleBookModeTop" style="background:rgba(245,158,11,0.16); color:#fde68a; border-color:rgba(245,158,11,0.38);">📖 Modo Libro / Texto Largo</button>
           <button class="btn-topbar-tool" id="btnOpenImportScript">📄 Importar Guion</button>
-          <button class="btn-topbar-tool" id="btnEmotionEnhance">🎭 Auto-Emociones IA (Emotion Enhance)</button>
-          <button class="btn-topbar-tool" id="btnAddSpeakerBlock">➕ Añadir Párrafo / Locutor</button>
+          <button class="btn-topbar-tool" id="btnEmotionEnhance">🎭 Auto-Emociones IA</button>
+          <button class="btn-topbar-tool" id="btnAddSpeakerBlock">➕ Párrafo / Locutor</button>
           <button class="btn-topbar-tool accent" id="btnOpenModalHeader">🗣️ Explorar 15,612+ Voces ▾</button>
         </div>
       </header>
@@ -138,7 +144,7 @@
                 <button class="quick-age-btn" data-quick-age="Adulto" data-quick-gender="Femenino">👩‍💼 Adulta F (30)</button>
                 <button class="quick-age-btn" data-quick-age="Adulto" data-quick-gender="Masculino">👨‍💼 Adulto M (64)</button>
                 <button class="quick-age-btn" data-quick-age="Mayor" data-quick-gender="Femenino">👵 Mayor / Abuela (9)</button>
-                <button class="quick-age-btn" data-quick-age="Mayor" data-quick-gender="Masculino">👴 Mayor / Don Rafael (12)</button>
+                <button class="quick-age-btn" data-quick-age="Mayor" data-quick-gender="Masculino">👴 Mayor / Don David (13)</button>
               </div>
             </div>
 
@@ -185,13 +191,71 @@
             <!-- Script Generator Templates Row -->
             <div class="script-templates-bar">
               <span class="templates-label">🪄 Guiones Profesionales:</span>
+              <button class="template-chip" data-template="don-david" style="background:rgba(34,197,94,0.18); color:#86efac; border-color:rgba(34,197,94,0.45); font-weight:700;">📖 Proverbios · Voz para Biblia Don David</button>
               <button class="template-chip" data-template="coco" style="background:rgba(236,72,153,0.18); color:#fbcfe8; border-color:rgba(236,72,153,0.4); font-weight:700;">🙏 Oración / Liturgia (Voz Coco)</button>
-              <button class="template-chip" data-template="don-rafael" style="background:rgba(245,158,11,0.18); color:#fde68a; border-color:rgba(245,158,11,0.42); font-weight:700;">👴 Don Rafael · Voz Sabia y Cálida (Mayor)</button>
-              <button class="template-chip" data-template="podcast">🎙️ Apertura de Podcast (Isabela)</button>
-              <button class="template-chip" data-template="kids">🎈 Cuento Infantil (Niño/Niña)</button>
-              <button class="template-chip" data-template="teen">⚡ TikTok / Streamer (Adolescente)</button>
-              <button class="template-chip" data-template="horror">👻 El Señor del Terror (Suspenso)</button>
-              <button class="template-chip" data-template="dialogue">🎬 Diálogo Multi-Voz (Don Rafael + Niña + Narrador)</button>
+              <button class="template-chip" data-template="don-rafael" style="background:rgba(245,158,11,0.18); color:#fde68a; border-color:rgba(245,158,11,0.42); font-weight:700;">👴 Don Rafael · Voz Sabia y Cálida</button>
+              <button class="template-chip" data-template="podcast">🎙️ Podcast (Isabela)</button>
+              <button class="template-chip" data-template="kids">🎈 Cuento Infantil</button>
+              <button class="template-chip" data-template="horror">👻 Terror</button>
+              <button class="template-chip" data-template="dialogue">🎬 Diálogo Multi-Voz</button>
+            </div>
+
+            <!-- RESUMABLE BOOK CHECKPOINT BANNER (SHOWN IF SAVED IN INDEXEDDB) -->
+            <div id="bookResumeBanner" class="book-resume-banner hidden">
+              <div class="book-resume-info">
+                <strong id="bookResumeTitle">♻️ Libro guardado en progreso detectado</strong>
+                <span id="bookResumeSubtitle">0 de 0 bloques completados en IndexedDB.</span>
+              </div>
+              <div class="book-resume-actions">
+                <button type="button" id="btnResumeSavedBook" class="btn-speak-it" style="padding:7px 14px; font-size:0.78rem;">▶ Reanudar Libro</button>
+                <button type="button" id="btnDiscardSavedBook" class="btn-ghost-sm" style="color:#fca5a5;">✕ Descartar</button>
+              </div>
+            </div>
+
+            <!-- BOOK MODE / LONG TEXT PANEL (ACTIVABLE BY BUTTON OR AUTO > 4,500 CHARS) -->
+            <div id="bookModePanel" class="book-mode-panel hidden">
+              <div class="book-panel-header">
+                <div class="book-panel-title-wrap">
+                  <h3>📖 Modo Libro / Texto Largo (Sin límite de caracteres)</h3>
+                  <span class="book-badge-pro">Smart Chunking · MP3 Ligero 64kbps · Guardado Automático</span>
+                </div>
+                <button type="button" id="btnCloseBookModePanel" class="btn-ghost-sm">Ocultar panel</button>
+              </div>
+
+              <div class="book-panel-controls">
+                <div class="book-controls-left">
+                  <input type="file" id="bookTxtFileInput" accept=".txt,.md,text/plain" class="hidden" />
+                  <button type="button" id="btnUploadBookTxt" class="btn-block-tool attach-ref">📂 Subir archivo de libro (.txt / .md)</button>
+                  <button type="button" id="btnLoadProverbiosSample" class="btn-block-tool">📜 Cargar muestra: Proverbios (Cap. 1–3)</button>
+                  <button type="button" id="btnSelectDonDavidForBook" class="btn-block-tool real-sample">📖 Usar "Voz para Biblia Don David" (Recomendada)</button>
+                </div>
+                <div id="bookStatsReadout" class="book-stats-readout">
+                  <span>🧩 <strong id="bookChunkCountLabel">1</strong> bloques inteligentes</span>
+                  <span>📑 <strong id="bookChapterCountLabel">1</strong> capítulos</span>
+                  <span>⏱️ Pausas: <strong>0.85s</strong> cap. / <strong>0.45s</strong> versículos</span>
+                  <span>💾 Peso est.: <strong id="bookEstSizeLabel">~0.1 MB</strong></span>
+                </div>
+              </div>
+
+              <!-- Live Book Processing Queue & Progress Bar -->
+              <div id="bookQueueCard" class="book-queue-card hidden">
+                <div class="book-queue-top">
+                  <div>
+                    <strong id="bookQueueStatusTitle">⏳ Procesando libro...</strong>
+                    <div id="bookQueueChapterHint" class="book-queue-sub">Bloque 1 de 1 · Calculando tiempo restante...</div>
+                  </div>
+                  <span id="bookQueuePercentBadge" class="book-percent-badge">0%</span>
+                </div>
+                <div class="model-progress-bar" style="height:10px;">
+                  <div id="bookQueueProgressFill" class="model-progress-fill" style="width: 0%;"></div>
+                </div>
+                <div class="book-queue-actions">
+                  <button type="button" id="btnPauseBookQueue" class="btn-ghost-sm">⏸ Pausar</button>
+                  <button type="button" id="btnResumeBookQueue" class="btn-block-tool real-sample hidden">▶ Reanudar</button>
+                  <button type="button" id="btnCancelBookQueue" class="btn-ghost-sm" style="color:#fca5a5;">✕ Cancelar</button>
+                  <span id="bookQueueEtaLabel" class="book-eta-label">ETA: calculando...</span>
+                </div>
+              </div>
             </div>
 
             <!-- PRIMARY SPEAKER BLOCK + ADDITIONAL DIALOGUE BLOCKS -->
@@ -234,7 +298,7 @@
                   <textarea id="ttsTextInput" rows="6" placeholder="Escribe aquí tu guion. Escribe '[' o usa los botones de arriba para insertar etiquetas V3 como [Laugh], [Whisper] o [Sigh]...">María madre de gracias, madre de piedad y misericordia, en la vida y en la muerte ampáranos gran señora. Amén. Oh Jesús mío, perdona nuestras culpas y pecados, líbranos del fuego del infierno, lleva al cielo a todas las almas.</textarea>
                   <div class="editor-footer">
                     <div class="char-counter">
-                      <span id="charCount">172</span> / 5,000 caracteres · <span id="activeSpeakerEngineLabel" class="free-unlimited-tag">⚡ Locutor Asignado: es-CO-SalomeNeural (Noiz ID: b0a1531a)</span>
+                      <span id="charCount">231</span> caracteres (<span id="charModeTag" style="color:#fde68a; font-weight:700;">Sin límite · Libro Ready</span>) · <span id="inlineEstSizeBadge" style="color:#7dd3fc; font-weight:600;">Est: ~16s (~128 KB MP3)</span> · <span id="activeSpeakerEngineLabel" class="free-unlimited-tag">⚡ Listo</span>
                     </div>
                     <div class="editor-actions-inline">
                       <button id="btnUseVoicePrompt" class="btn-ghost-sm" title="Cargar la frase original de esta voz">Usar frase original de la voz</button>
@@ -439,6 +503,7 @@
                 <label class="inspector-label" for="dspProfileSelect">Filtro Acústico y Timbre DSP</label>
                 <select id="dspProfileSelect" class="studio-select">
                   <option value="natural">🎙️ Studio (Estudio Original)</option>
+                  <option value="biblico_david">📖 Timbre Cálido de Estudio (Voz para Biblia Don David)</option>
                   <option value="warm_elder">👴 Señor Mayor Cálido (Resonancia Pectoral Realista)</option>
                   <option value="child">🎈 Timbre Infantil (Niño / Niña)</option>
                   <option value="teen">⚡ Juvenil / Adolescente Brillante</option>
@@ -450,15 +515,18 @@
                 </select>
               </div>
 
-              <!-- Output Format & Checkboxes -->
-              <div class="inspector-section">
-                <div class="output-format-row">
-                  <label class="inspector-label">Formato de Salida (`output_format`)</label>
-                  <div class="format-pills">
-                    <button type="button" class="format-pill active" data-format="mp3">.MP3</button>
-                    <button type="button" class="format-pill" data-format="wav">.WAV</button>
-                  </div>
+              <!-- Export Quality & Weight Selector (lamejs MP3 64kbps / 128kbps / WAV PCM) -->
+              <div class="inspector-section export-quality-box">
+                <div class="control-label-row">
+                  <label for="exportQualitySelect">💾 Calidad y Peso de Exportación</label>
+                  <span id="settingsEstimatedSizeLabel" class="endpoint-status-pill connected">~128 KB</span>
                 </div>
+                <select id="exportQualitySelect" class="studio-select">
+                  <option value="mp3-64" selected>🎙️ Voz Estándar Ligera · MP3 64 kbps · Mono · 24 kHz (~28 MB/h · Ideal Libros)</option>
+                  <option value="mp3-128">🎧 Alta Calidad Estándar · MP3 128 kbps · 44.1 kHz (~57 MB/h)</option>
+                  <option value="wav-pcm">🎚️ Sin Compresión · WAV 16-bit PCM (Audios cortos)</option>
+                </select>
+                <span class="endpoint-hint" id="exportQualityHint">Codificación directa a MP3 ligero en tu navegador (<code>lamejs</code>) sin servidor externo.</span>
                 <div class="inspector-toggles">
                   <label class="toggle-row">
                     <input type="checkbox" id="chkSimilarityEnh" checked />
@@ -871,6 +939,7 @@
               <label>Perfil Acústico DSP</label>
               <select id="designDspProfile" class="studio-select">
                 <option value="natural">Studio Natural</option>
+                <option value="biblico_david">📖 Timbre Cálido de Estudio (Voz para Biblia Don David)</option>
                 <option value="warm_elder">👴 Señor Mayor Cálido (Resonancia Pectoral)</option>
                 <option value="child">🎈 Infantil (Niño/Niña)</option>
                 <option value="teen">⚡ Adolescente Brillante</option>
@@ -925,6 +994,6 @@
   <!-- Toast Notification -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=3.2"></script>
+  <script type="module" src="./app.js?v=3.3"></script>
 </body>
 </html>

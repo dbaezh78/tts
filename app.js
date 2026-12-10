@@ -10,7 +10,10 @@ import {
   getFirestore,
   doc,
   setDoc,
-  getDoc
+  getDoc,
+  deleteDoc,
+  collection,
+  getDocs
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
 import {
@@ -24,7 +27,20 @@ import {
   saveAudioBlobToDB,
   getAudioBlobFromDB,
   audioBufferToWavBlob
-} from "./browser_tts_engine.js";
+} from "./browser_tts_engine.js?v=3.2";
+
+import {
+  saveReferenceAudioToVault,
+  getReferenceAudioFromVault,
+  deleteReferenceAudioFromVault,
+  listVaultVoiceIds,
+  normalizeAudioToCleanWav,
+  analyzeVoiceReferenceAudio,
+  LiveVoiceRecorder,
+  cloneVoiceOnNoizApi,
+  synthesizeWithNoizApi,
+  synthesizeWithCustomZeroShotEndpoint
+} from "./voice_cloning_engine.js?v=3.2";
 
 // ============================================================================
 // 1. FIREBASE INITIALIZATION (dbaeztts / project-526674425669)
@@ -64,15 +80,17 @@ function loadLocalUserData() {
   return {
     favorites: [
       "noiz-c0750aac",
+      "don-rafael-mayor",
       "noiz-b0a1531a",
       "noiz-217fe9eb",
       "noiz-212d0ec6",
-      "noiz-5449d91f",
-      "noiz-95a123f0"
+      "noiz-5449d91f"
     ],
     customVoices: [],
+    voiceOverrides: {}, // voiceId -> { hasReferenceAudio, cloned_voice_id, refText, acousticProfile, pitch, rate, dspProfile }
     history: [],
-    noizApiKey: ""
+    noizApiKey: "",
+    customCloneEndpoint: ""
   };
 }
 
@@ -81,6 +99,7 @@ function saveLocalUserData() {
     const payload = {
       favorites: Array.from(state.favorites),
       customVoices: state.customVoices,
+      voiceOverrides: state.voiceOverrides || {},
       history: state.history.slice(0, 40).map(h => ({
         id: h.id,
         text: h.text,
@@ -92,7 +111,8 @@ function saveLocalUserData() {
         createdAt: h.createdAt,
         hasBlobInDB: Boolean(h.hasBlobInDB)
       })),
-      noizApiKey: state.noizApiKey || ""
+      noizApiKey: state.noizApiKey || "",
+      customCloneEndpoint: state.customCloneEndpoint || ""
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
   } catch (e) {
@@ -103,12 +123,15 @@ function saveLocalUserData() {
 const state = {
   voices: [],
   cachedModelIds: new Set(),
+  vaultVoiceIds: new Set(),
   modelDownloadProgress: {},
   favorites: new Set(),
   customVoices: [],
+  voiceOverrides: {},
   history: [],
-  blobUrlMap: new Map(), // id -> ObjectURL
+  blobUrlMap: new Map(),
   noizApiKey: "",
+  customCloneEndpoint: "",
   selectedVoice: null,
   activeModelId: "v3",
   activeEmotionJson: "",
@@ -119,6 +142,11 @@ const state = {
   targetDialogueBlockIndex: null,
   dialogueBlocks: [],
   quickAgeCursor: {},
+  designerMode: "clone", // "clone" (Modo A) | "design" (Modo B)
+  editingCustomVoiceId: null,
+  pendingClone: null, // { wavBlob, filename, durationSec, acousticProfile, clonedVoiceId, refUrl }
+  attachTargetVoiceId: null,
+  liveRecorder: null,
   filters: {
     search: "",
     language: "es",
@@ -132,7 +160,7 @@ const state = {
 };
 
 // ============================================================================
-// 3. UI HELPERS & PROGRESS BAR
+// 3. UI HELPERS, STATUS BADGES & PROGRESS BAR
 // ============================================================================
 function showToast(message) {
   const container = document.getElementById("toastContainer");
@@ -143,7 +171,7 @@ function showToast(message) {
   container.appendChild(el);
   setTimeout(() => {
     el.remove();
-  }, 4200);
+  }, 4400);
 }
 
 function setEngineProgress(visible, title = "", percent = 0) {
@@ -157,6 +185,59 @@ function setEngineProgress(visible, title = "", percent = 0) {
   document.getElementById("engineProgressTitle").textContent = title;
   document.getElementById("engineProgressPct").textContent = `${percent}%`;
   document.getElementById("engineProgressFill").style.width = `${percent}%`;
+}
+
+function updateCloneStatusBadge(badgeEl, mode, customLabel = "") {
+  if (!badgeEl) return;
+  badgeEl.classList.remove("mode-offline", "mode-active", "mode-cloning");
+  if (mode === "cloning") {
+    badgeEl.classList.add("mode-cloning");
+    badgeEl.textContent = customLabel || "⏳ Clonando timbre desde audio...";
+  } else if (mode === "active") {
+    badgeEl.classList.add("mode-active");
+    badgeEl.textContent = customLabel || "🟢 Usando clon neuronal activo";
+  } else {
+    badgeEl.classList.add("mode-offline");
+    badgeEl.textContent = customLabel || "🟣 Modo Offline DSP";
+  }
+}
+
+function computeVoiceCloneMode(voice) {
+  const hasRealRef = Boolean(
+    voice &&
+      (voice.hasReferenceAudio ||
+        voice.cloned_voice_id ||
+        state.vaultVoiceIds.has(voice.id))
+  );
+  const hasCustomUrl = Boolean(state.customCloneEndpoint && state.customCloneEndpoint.trim());
+  const hasNoizKey = Boolean(state.noizApiKey && state.noizApiKey.trim());
+
+  if ((hasCustomUrl && (hasRealRef || (voice && voice.realAudioUrl))) || (hasNoizKey && (voice?.cloned_voice_id || voice?.noizVoiceId || hasRealRef))) {
+    return "active";
+  }
+  return "offline";
+}
+
+function refreshActiveVoiceCloneBadge() {
+  const studioBadge = document.getElementById("activeCloneStatusBadge");
+  const clonerBadge = document.getElementById("clonerModeStatusBadge");
+  const studioMode = computeVoiceCloneMode(state.selectedVoice);
+  updateCloneStatusBadge(
+    studioBadge,
+    studioMode,
+    studioMode === "active"
+      ? "🟢 Usando clon neuronal activo"
+      : state.selectedVoice && (state.selectedVoice.hasReferenceAudio || state.vaultVoiceIds.has(state.selectedVoice.id))
+      ? "🟣 Modo Offline DSP (Perfil Acústico Real)"
+      : "🟣 Modo Offline DSP"
+  );
+
+  const clonerHasApi = Boolean(state.customCloneEndpoint || state.noizApiKey);
+  updateCloneStatusBadge(
+    clonerBadge,
+    clonerHasApi ? "active" : "offline",
+    clonerHasApi ? "🟢 Usando clon neuronal activo" : "🟣 Modo Offline DSP"
+  );
 }
 
 function parseHz(pitchStr) {
@@ -182,9 +263,9 @@ function triggerBlobDownload(blobOrUrl, filename) {
 }
 
 // ============================================================================
-// 4. FIREBASE AUTH & FIRESTORE SYNC
+// 4. FIREBASE AUTH & FIRESTORE SYNC (users/{uid} + users/{uid}/voices/{id})
 // ============================================================================
-async function syncToFirestore() {
+async function syncToFirestore(updatedVoice = null) {
   saveLocalUserData();
   if (!currentUser || !db) return;
   try {
@@ -195,13 +276,46 @@ async function syncToFirestore() {
         displayName: currentUser.displayName || "",
         favorites: Array.from(state.favorites),
         customVoices: state.customVoices,
+        voiceOverrides: state.voiceOverrides || {},
+        customCloneEndpoint: state.customCloneEndpoint || "",
         updatedAt: new Date().toISOString()
       },
       { merge: true }
     );
+
+    if (updatedVoice && updatedVoice.id) {
+      await setDoc(
+        doc(db, "users", currentUser.uid, "voices", updatedVoice.id),
+        {
+          id: updatedVoice.id,
+          name: updatedVoice.name,
+          subtitle: updatedVoice.subtitle || "",
+          gender: updatedVoice.gender || "Femenino",
+          age: updatedVoice.age || "Adulto",
+          cloned_voice_id: updatedVoice.cloned_voice_id || null,
+          noizVoiceId: updatedVoice.noizVoiceId || null,
+          hasReferenceAudio: Boolean(updatedVoice.hasReferenceAudio),
+          refText: updatedVoice.refText || "",
+          acousticProfile: updatedVoice.acousticProfile || null,
+          pitch: updatedVoice.pitch || "+0Hz",
+          rate: updatedVoice.rate || "+0%",
+          dspProfile: updatedVoice.dspProfile || "natural",
+          piperModelId: updatedVoice.piperModelId || null,
+          updatedAt: new Date().toISOString()
+        },
+        { merge: true }
+      );
+    }
   } catch (e) {
     console.warn("Firestore sync info:", e.message);
   }
+}
+
+async function deleteVoiceFromFirestore(voiceId) {
+  if (!currentUser || !db) return;
+  try {
+    await deleteDoc(doc(db, "users", currentUser.uid, "voices", voiceId));
+  } catch (_) {}
 }
 
 async function loadFromFirestore(uid) {
@@ -213,6 +327,14 @@ async function loadFromFirestore(uid) {
       if (Array.isArray(data.favorites)) {
         data.favorites.forEach(id => state.favorites.add(id));
       }
+      if (data.customCloneEndpoint && !state.customCloneEndpoint) {
+        state.customCloneEndpoint = data.customCloneEndpoint;
+        updateCustomEndpointUI();
+      }
+      if (data.voiceOverrides && typeof data.voiceOverrides === "object") {
+        state.voiceOverrides = { ...data.voiceOverrides, ...state.voiceOverrides };
+        applyVoiceOverridesToCatalog();
+      }
       if (Array.isArray(data.customVoices) && data.customVoices.length > 0) {
         const existingIds = new Set(state.voices.map(v => v.id));
         data.customVoices.forEach(cv => {
@@ -222,9 +344,27 @@ async function loadFromFirestore(uid) {
           }
         });
       }
-      saveLocalUserData();
-      renderVoiceModal();
     }
+
+    // Also load subcollection users/{uid}/voices
+    try {
+      const voicesSnap = await getDocs(collection(db, "users", uid, "voices"));
+      const existingMap = new Map(state.voices.map(v => [v.id, v]));
+      voicesSnap.forEach(vDoc => {
+        const vd = vDoc.data();
+        if (existingMap.has(vd.id)) {
+          Object.assign(existingMap.get(vd.id), {
+            cloned_voice_id: vd.cloned_voice_id || existingMap.get(vd.id).cloned_voice_id,
+            refText: vd.refText || existingMap.get(vd.id).refText,
+            acousticProfile: vd.acousticProfile || existingMap.get(vd.id).acousticProfile
+          });
+        }
+      });
+    } catch (_) {}
+
+    saveLocalUserData();
+    renderVoiceModal();
+    refreshActiveVoiceCloneBadge();
   } catch (e) {
     console.warn("Firestore read info:", e.message);
   }
@@ -261,49 +401,66 @@ function setupFirebaseAuth() {
       await syncToFirestore();
     } catch (err) {
       console.error("Google Auth error:", err);
-      showToast("Recuerda autorizar tts.laantillana.com en Firebase Console > Authentication > Settings > Dominios autorizados.");
+      showToast("Autoriza tu dominio (dbaezh78.github.io / tts.laantillana.com) en Firebase Console > Authentication > Settings.");
     }
   });
 
   btnLogout.addEventListener("click", async () => {
     await signOut(auth);
-    showToast("Sesión cerrada. Tus datos siguen guardados en tu navegador.");
+    showToast("Sesión cerrada. Tus voces clonadas siguen guardadas en tu navegador.");
   });
 }
 
 // ============================================================================
-// 5. LOAD STATIC CATALOG.JSON DIRECTLY FROM IIS (ZERO BACKEND REQUIRED)
+// 5. LOAD STATIC CATALOG.JSON + VAULT + OVERRIDES (GITHUB PAGES & IIS READY)
 // ============================================================================
+function applyVoiceOverridesToCatalog() {
+  state.voices.forEach(v => {
+    const ov = state.voiceOverrides[v.id];
+    if (ov) {
+      Object.assign(v, ov);
+    }
+    if (state.vaultVoiceIds.has(v.id)) {
+      v.hasReferenceAudio = true;
+    }
+  });
+}
+
 async function initCatalog() {
   try {
-    const res = await fetch("./catalog.json");
+    const res = await fetch("./catalog.json?v=3.2", { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status} al cargar catalog.json`);
     const data = await res.json();
 
     const localUD = loadLocalUserData();
     state.favorites = new Set(localUD.favorites || []);
     state.customVoices = localUD.customVoices || [];
+    state.voiceOverrides = localUD.voiceOverrides || {};
     state.history = localUD.history || [];
     state.noizApiKey = localUD.noizApiKey || "";
+    state.customCloneEndpoint = localUD.customCloneEndpoint || "";
+
+    const vaultIds = await listVaultVoiceIds();
+    state.vaultVoiceIds = new Set(vaultIds);
+
     updateApiKeyBadge();
+    updateCustomEndpointUI();
 
     state.voices = [...state.customVoices, ...(data.voices || [])];
-    document.getElementById("navTotalVoicesCount").textContent = state.voices.length;
+    applyVoiceOverridesToCatalog();
 
-    // Check which Piper ONNX models are already cached offline in browser
+    document.getElementById("navTotalVoicesCount").textContent = state.voices.length;
     await refreshCachedModelsStatus();
 
-    // Select default voice ("Coco" c0750aac)
     const defaultVoice =
       state.voices.find(v => v.noizVoiceId === "c0750aac") ||
-      state.voices.find(v => v.noizVoiceId === "b0a1531a") ||
+      state.voices.find(v => v.id === "don-rafael-mayor") ||
       state.voices[0];
 
     if (defaultVoice) {
       selectActiveVoice(defaultVoice, false);
     }
 
-    // Pre-warm speechSynthesis voices list in browser
     if ("speechSynthesis" in window) {
       window.speechSynthesis.getVoices();
     }
@@ -312,6 +469,7 @@ async function initCatalog() {
     renderVoiceModal();
     renderHistory();
     renderDownloadableModels();
+    refreshActiveVoiceCloneBadge();
   } catch (err) {
     console.error("Failed to load catalog.json:", err);
     showToast("Error cargando catalog.json: " + err.message);
@@ -334,12 +492,28 @@ function updateApiKeyBadge() {
   const badge = document.getElementById("apiKeyStatusBadge");
   if (!badge) return;
   if (state.noizApiKey) {
-    badge.textContent = "Guardada ✓";
+    badge.textContent = "Conectada ✓";
     badge.style.background = "rgba(34, 197, 94, 0.2)";
     badge.style.color = "#86efac";
   } else {
     badge.textContent = "10k Gratis";
   }
+}
+
+function updateCustomEndpointUI() {
+  const input = document.getElementById("customCloneEndpointInput");
+  const badge = document.getElementById("customEndpointBadge");
+  if (input) input.value = state.customCloneEndpoint || "";
+  if (badge) {
+    if (state.customCloneEndpoint && state.customCloneEndpoint.trim()) {
+      badge.textContent = "Activo ✓";
+      badge.classList.add("connected");
+    } else {
+      badge.textContent = "Opcional";
+      badge.classList.remove("connected");
+    }
+  }
+  refreshActiveVoiceCloneBadge();
 }
 
 // ============================================================================
@@ -363,7 +537,9 @@ function selectActiveVoice(voice, closeAfter = true) {
 
   document.getElementById("currentVoiceAvatar").src = voice.avatar;
   document.getElementById("currentVoiceName").textContent = voice.name;
-  document.getElementById("currentVoiceIdBadge").textContent = `ID: ${voice.noizVoiceId || voice.shortName}`;
+  document.getElementById("currentVoiceIdBadge").textContent = voice.cloned_voice_id
+    ? `CLON: ${voice.cloned_voice_id}`
+    : `ID: ${voice.noizVoiceId || voice.shortName}`;
   document.getElementById("currentVoiceAgeBadge").textContent = voice.age || "Adulto";
   document.getElementById("currentVoiceGenderBadge").textContent = voice.gender || "Femenino";
   document.getElementById("currentVoiceSubtitle").textContent = voice.subtitle || `${voice.age} · ${voice.gender}`;
@@ -372,8 +548,10 @@ function selectActiveVoice(voice, closeAfter = true) {
   document.getElementById("inspectorVoiceName").textContent = voice.name;
   document.getElementById("inspectorVoiceTags").textContent = `${voice.age} · ${voice.gender} · ${(voice.styles || []).join(", ")}`;
 
-  document.getElementById("activeSpeakerEngineLabel").textContent =
-    `🧠 Motor Autónomo: ${piperMeta ? piperMeta.name : spec.modelId}${spec.speakerId ? " (F)" : ""}`;
+  const hasRef = Boolean(voice.hasReferenceAudio || state.vaultVoiceIds.has(voice.id));
+  document.getElementById("activeSpeakerEngineLabel").textContent = hasRef
+    ? `🧬 Audio de Referencia Activo (${voice.acousticProfile ? `F0: ${voice.acousticProfile.f0Hz}Hz` : "Listo para Clonación"})`
+    : `🧠 Motor Autónomo: ${piperMeta ? piperMeta.name : spec.modelId}${spec.speakerId ? " (F)" : ""}`;
 
   const hz = parseHz(voice.pitch);
   const pct = parsePct(voice.rate);
@@ -392,6 +570,8 @@ function selectActiveVoice(voice, closeAfter = true) {
     dspSelect.value = "natural";
   }
 
+  refreshActiveVoiceCloneBadge();
+
   if (closeAfter) {
     document.getElementById("voiceSelectorModal").classList.add("hidden");
     showToast(`Voz activa: ${voice.name} (${voice.age} · ${voice.gender})`);
@@ -399,7 +579,7 @@ function selectActiveVoice(voice, closeAfter = true) {
 }
 
 // ============================================================================
-// 7. RENDER NOIZ AI VOICE SELECTOR MODAL ("SELECCIONAR VOZ")
+// 7. RENDER NOIZ AI VOICE SELECTOR MODAL ("SELECCIONAR VOZ" & "MI VOZ")
 // ============================================================================
 function getFilteredVoices() {
   return state.voices.filter(v => {
@@ -430,7 +610,7 @@ function getFilteredVoices() {
 
     if (state.filters.search.trim()) {
       const q = state.filters.search.toLowerCase();
-      const haystack = `${v.name} ${v.subtitle} ${v.country} ${v.age} ${v.gender} ${(v.styles || []).join(" ")} ${(v.labels || []).join(" ")} ${v.noizVoiceId || ""} ${v.shortName}`.toLowerCase();
+      const haystack = `${v.name} ${v.subtitle} ${v.country} ${v.age} ${v.gender} ${(v.styles || []).join(" ")} ${(v.labels || []).join(" ")} ${v.noizVoiceId || ""} ${v.cloned_voice_id || ""} ${v.shortName}`.toLowerCase();
       if (!haystack.includes(q)) return false;
     }
 
@@ -478,11 +658,14 @@ function renderVoiceModal() {
 
   const gridContainer = document.getElementById("voicesGridContainer");
   if (filtered.length === 0) {
-    gridContainer.innerHTML = `
-      <div style="grid-column: 1 / -1; text-align: center; padding: 36px; color: #9ea3b5;">
-        No se encontraron voces con esos filtros. Pulsa "⚙️ Filtrar" para restablecer la búsqueda.
-      </div>
-    `;
+    gridContainer.innerHTML =
+      state.activeModalTab === "my-voices"
+        ? `<div style="grid-column: 1 / -1; text-align: center; padding: 36px; color: #9ea3b5;">
+            Aún no has clonado ninguna voz en <strong>Mi voz</strong>. Pulsa <strong>"🧬 ✨ Clonar o diseñar una voz"</strong> arriba para subir o grabar una voz real.
+          </div>`
+        : `<div style="grid-column: 1 / -1; text-align: center; padding: 36px; color: #9ea3b5;">
+            No se encontraron voces con esos filtros. Pulsa "⚙️ Filtrar" para restablecer la búsqueda.
+          </div>`;
   } else {
     gridContainer.innerHTML = filtered.slice(0, 120).map(v => renderVoiceCardHTML(v)).join("");
   }
@@ -502,19 +685,29 @@ function renderVoiceModal() {
 function renderVoiceCardHTML(v) {
   const isFav = state.favorites.has(v.id);
   const isPlaying = state.currentlyPlayingVoiceId === v.id;
-  const hasRealAudio = Boolean(v.realAudioUrl || v.fallbackAudioUrl);
+  const hasVaultRef = Boolean(v.hasReferenceAudio || state.vaultVoiceIds.has(v.id));
+  const hasClonedId = Boolean(v.cloned_voice_id);
+  const hasRealAudio = Boolean(hasVaultRef || v.realAudioUrl || v.fallbackAudioUrl);
 
   return `
     <div class="noiz-voice-card" data-voice-id="${v.id}">
       <div class="voice-card-left">
-        <div class="voice-avatar-box ${isPlaying ? "playing" : ""}" data-action="preview" data-voice-id="${v.id}" title="Escuchar muestra de voz">
+        <div class="voice-avatar-box ${isPlaying ? "playing" : ""}" data-action="preview" data-voice-id="${v.id}" title="Escuchar muestra original / referencia">
           <img src="${v.avatar}" alt="${v.name}" loading="lazy" onerror="this.src='https://noiz.ai/resource/img/tts/voice_clone_poster_2.jpg'" />
           <div class="voice-play-overlay">${isPlaying ? "⏹" : "▶"}</div>
         </div>
         <div class="voice-meta">
           <div class="voice-name" title="${v.name}">${v.name}</div>
           <div class="voice-badges-row">
-            ${hasRealAudio ? `<span class="voice-mini-tag real-noiz">✓ Noiz</span>` : `<span class="voice-mini-tag">${v.flag || "🇪🇸"} ES</span>`}
+            ${
+              hasClonedId
+                ? `<span class="voice-mini-tag real-noiz" title="Clonada en Noiz Cloud (${v.cloned_voice_id})">🧬 Clon ID</span>`
+                : hasVaultRef
+                ? `<span class="voice-mini-tag real-noiz" title="Audio de referencia real guardado en IndexedDB">📎 Ref Real</span>`
+                : hasRealAudio
+                ? `<span class="voice-mini-tag real-noiz">✓ Muestra Real</span>`
+                : `<span class="voice-mini-tag">${v.flag || "🇪🇸"} ES</span>`
+            }
             <span class="voice-mini-tag age-${v.age}">${v.age}</span>
             <span class="voice-mini-tag">${v.gender === "Femenino" ? "♀ Fem" : "♂ Masc"}</span>
           </div>
@@ -528,14 +721,186 @@ function renderVoiceCardHTML(v) {
       </div>
       <div class="voice-card-actions">
         <button class="btn-usar-voice" data-action="use" data-voice-id="${v.id}">Usar</button>
-        <button class="btn-dl-voice-icon" data-action="download-voice" data-voice-id="${v.id}" title="Descargar muestra de esta voz en tu PC">⬇</button>
+        <button class="btn-attach-ref-icon" data-action="attach-ref" data-voice-id="${v.id}" title="Cargar/Cambiar audio de referencia (.mp3/.wav)">📎</button>
+        ${v.isCustom ? `<button class="btn-attach-ref-icon" data-action="reclone" data-voice-id="${v.id}" title="Editar o Re-clonar en Cloner">🧬</button>` : ""}
+        <button class="btn-dl-voice-icon" data-action="download-voice" data-voice-id="${v.id}" title="Descargar audio / perfil de esta voz">⬇</button>
+        ${v.isCustom ? `<button class="btn-delete-voice-icon" data-action="delete-custom" data-voice-id="${v.id}" title="Eliminar de Mi voz">🗑️</button>` : ""}
       </div>
     </div>
   `;
 }
 
 // ============================================================================
-// 8. PREVIEW & 100% INDEPENDENT SYNTHESIS (BROWSER PIPER ONNX + INSTANT SPEECH)
+// 8. UNIFIED ZERO-SHOT CLONING & SYNTHESIS PIPELINE (NOIZ / F5-TTS / OFFLINE DSP)
+// ============================================================================
+async function resolveReferenceBlobForVoice(voice, overrideBlob = null) {
+  if (overrideBlob) return overrideBlob;
+  if (!voice) return null;
+
+  // 1. Check IndexedDB reference audio vault first
+  const vaultRec = await getReferenceAudioFromVault(voice.id);
+  if (vaultRec && vaultRec.blob) {
+    return vaultRec.blob;
+  }
+
+  // 2. If voice has a relative local sample (like Don Rafael or Coco!), fetch it as a Blob
+  if (voice.realAudioUrl && (voice.realAudioUrl.startsWith("./") || voice.realAudioUrl.startsWith("/"))) {
+    try {
+      const r = await fetch(voice.realAudioUrl);
+      if (r.ok) return await r.blob();
+    } catch (_) {}
+  }
+
+  return null;
+}
+
+async function synthesizeVoiceAudio({
+  text,
+  voice,
+  pitchHz = 0,
+  ratePct = 0,
+  dspProfile = "natural",
+  emoIntensity = 0.8,
+  overrideRefBlob = null,
+  overrideRefText = "",
+  overrideClonedId = null,
+  onStatusUpdate = null
+}) {
+  const engineMode = document.getElementById("engineModeSelect")?.value || "auto-clone";
+  const speed = Number((1 + ratePct / 100).toFixed(2));
+  const similarityEnh = document.getElementById("chkSimilarityEnh")?.checked ?? true;
+  const trimSilence = document.getElementById("chkTrimSilence")?.checked ?? false;
+  const refBlob = await resolveReferenceBlobForVoice(voice, overrideRefBlob);
+  const refText = overrideRefText || (voice && voice.refText) || (voice && voice.sampleText) || "";
+  const clonedVoiceId = overrideClonedId || (voice && (voice.cloned_voice_id || voice.noizVoiceId)) || null;
+
+  // 1. Custom Zero-Shot Endpoint (F5-TTS / XTTS-v2 / Fish-Speech / Gradio)
+  if ((engineMode === "auto-clone" || engineMode === "custom-zeroshot") && state.customCloneEndpoint && refBlob) {
+    try {
+      if (onStatusUpdate) onStatusUpdate("cloning", "⏳ Clonando timbre vía Motor Propio (F5-TTS / XTTS)...");
+      const res = await synthesizeWithCustomZeroShotEndpoint({
+        endpointUrl: state.customCloneEndpoint,
+        refAudioBlob: refBlob,
+        refText,
+        targetText: text,
+        speed,
+        language: (voice && voice.language) || "es"
+      });
+      if (onStatusUpdate) onStatusUpdate("active", "🟢 Usando clon neuronal activo");
+      return { blob: res.blob, ext: res.ext, engineLabel: res.engineLabel, mode: "active" };
+    } catch (err) {
+      console.warn("Custom Zero-Shot endpoint fallback:", err.message);
+      if (engineMode === "custom-zeroshot") {
+        throw err;
+      }
+      showToast(`Motor propio no respondió (${err.message.slice(0, 80)}) → continuando con respaldo automático.`);
+    }
+  }
+
+  // 2. Noiz.ai Voice Clone Cloud API (Natural Fidelity-v3 + similarity_enh: true)
+  if ((engineMode === "auto-clone" || engineMode === "noiz-cloud") && state.noizApiKey && (clonedVoiceId || refBlob)) {
+    try {
+      if (onStatusUpdate) onStatusUpdate("cloning", "⏳ Sintetizando clon real en Noiz.ai Cloud v3...");
+      const res = await synthesizeWithNoizApi({
+        apiKey: state.noizApiKey,
+        text,
+        voiceId: voice?.cloned_voice_id || (overrideRefBlob ? null : clonedVoiceId),
+        referenceBlob: !voice?.cloned_voice_id ? refBlob : null,
+        modelId: state.activeModelId || "v3",
+        speed,
+        outputFormat: state.outputFormat || "wav",
+        emo: state.activeEmotionJson,
+        similarityEnh,
+        trimSilence
+      });
+      if (onStatusUpdate) onStatusUpdate("active", "🟢 Usando clon neuronal activo (Noiz v3)");
+      return { blob: res.blob, ext: res.ext, engineLabel: res.engineLabel, mode: "active" };
+    } catch (err) {
+      console.warn("Noiz Cloud API fallback (CORS or credits):", err.message);
+      if (engineMode === "noiz-cloud") {
+        showToast(`Aviso Noiz Cloud API (${err.message.slice(0, 75)}) → usando Modo Offline DSP.`);
+      }
+    }
+  }
+
+  // 3. Optional local Node server (only if explicitly selected)
+  if (engineMode === "local-proxy") {
+    try {
+      const res = await fetch("http://localhost:3000/api/tts/synthesize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text,
+          voiceId: voice.id,
+          noizVoiceId: clonedVoiceId,
+          voiceName: voice.name,
+          shortName: voice.shortName,
+          pitch: `${pitchHz >= 0 ? "+" : ""}${pitchHz}Hz`,
+          rate: `${ratePct >= 0 ? "+" : ""}${ratePct}%`,
+          speed,
+          modelId: state.activeModelId,
+          emo: state.activeEmotionJson,
+          dspProfile,
+          similarityEnh,
+          trimSilence,
+          apiKey: state.noizApiKey || ""
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.audioUrl) {
+        const fullUrl = data.audioUrl.startsWith("http") ? data.audioUrl : `http://localhost:3000${data.audioUrl}`;
+        const audioResp = await fetch(fullUrl);
+        return {
+          blob: await audioResp.blob(),
+          ext: fullUrl.endsWith(".wav") ? "wav" : "mp3",
+          engineLabel: `Servidor Local (${data.usedEngine || "Node"})`,
+          mode: "active"
+        };
+      }
+    } catch (_) {
+      showToast("Servidor local (puerto 3000) apagado → cambiando a Modo Offline DSP en Navegador.");
+    }
+  }
+
+  // 4. Default 100% Autonomous Offline Piper ONNX + Acoustic Profile DSP Engine
+  if (onStatusUpdate) onStatusUpdate("offline", "🟣 Modo Offline DSP (Piper ONNX + Perfil Acústico)");
+  const spec = resolvePiperVoiceSpec(voice);
+  const meta = PIPER_MODELS[spec.modelId];
+
+  const result = await synthesizeInBrowser({
+    text,
+    voice,
+    pitchHz,
+    ratePct,
+    dspProfile,
+    emotionalIntensity: emoIntensity,
+    acousticProfile: voice && voice.acousticProfile ? voice.acousticProfile : null,
+    onProgress: prog => {
+      if (!prog.cached) {
+        setEngineProgress(
+          true,
+          `🧠 Descargando modelo neuronal ${meta ? meta.name : spec.modelId} (${prog.loadedMB} / ${prog.totalMB} MB)...`,
+          prog.percent
+        );
+      }
+    }
+  });
+  setEngineProgress(false);
+  await refreshCachedModelsStatus();
+  renderDownloadableModels();
+
+  return {
+    blob: result.blob,
+    ext: "wav",
+    engineLabel: voice && voice.acousticProfile
+      ? `Modo Offline DSP (F0 ${voice.acousticProfile.f0Hz}Hz · ${spec.modelId})`
+      : `Modo Offline DSP (${spec.modelId})`,
+    mode: "offline"
+  };
+}
+
+// ============================================================================
+// 9. PREVIEW & MAIN STUDIO SYNTHESIS
 // ============================================================================
 async function previewVoice(voice, forceSynthesize = false) {
   if (!voice) return;
@@ -551,30 +916,37 @@ async function previewVoice(voice, forceSynthesize = false) {
   state.currentlyPlayingVoiceId = voice.id;
   renderVoiceModal();
 
-  // 1. Try playing local / original sample MP3/WAV if not forcing fresh synthesis
-  const candidateUrls = [voice.realAudioUrl, voice.fallbackAudioUrl].filter(Boolean);
-  if (!forceSynthesize && candidateUrls.length > 0) {
-    showToast(`🔊 Reproduciendo muestra de "${voice.name}"...`);
-    let played = false;
-    for (const url of candidateUrls) {
+  // 1. If NOT forcing fresh synthesis, play saved IndexedDB reference audio OR hosted sample audio first!
+  if (!forceSynthesize) {
+    const vaultRec = await getReferenceAudioFromVault(voice.id);
+    if (vaultRec && vaultRec.blob) {
+      showToast(`🔊 Reproduciendo audio de referencia guardado de "${voice.name}"...`);
+      const objUrl = URL.createObjectURL(vaultRec.blob);
       try {
-        await playAudioUrlOnce(url);
-        played = true;
-        break;
+        await playAudioUrlOnce(objUrl);
+        return;
       } catch (_) {}
     }
-    if (played) return;
+
+    const candidateUrls = [voice.realAudioUrl, voice.fallbackAudioUrl].filter(Boolean);
+    if (candidateUrls.length > 0) {
+      showToast(`🔊 Reproduciendo muestra original de "${voice.name}"...`);
+      for (const url of candidateUrls) {
+        try {
+          await playAudioUrlOnce(url);
+          return;
+        } catch (_) {}
+      }
+    }
   }
 
-  // 2. If forcing synthesis (e.g. "▶ Probar Síntesis" or designer test) -> use our 100% Autonomous Browser Piper Neural Engine!
+  // 2. Synthesize preview using our unified pipeline
   const sampleText =
     voice.sampleText ||
     `Hola, soy ${voice.displayNameClean || voice.name}, una voz ${voice.age.toLowerCase()} lista para tus proyectos.`;
 
-  const engineMode = document.getElementById("engineModeSelect")?.value || "browser-onnx";
-
-  if (engineMode === "browser-instant" || (!forceSynthesize && !state.cachedModelIds.has(resolvePiperVoiceSpec(voice).modelId))) {
-    // Instant zero-wait preview when browsing modal cards whose remote URL expired
+  const engineMode = document.getElementById("engineModeSelect")?.value || "auto-clone";
+  if (engineMode === "browser-instant" || (!forceSynthesize && !state.cachedModelIds.has(resolvePiperVoiceSpec(voice).modelId) && !state.customCloneEndpoint)) {
     try {
       const info = speakInstantBrowserVoice({
         text: sampleText,
@@ -582,8 +954,8 @@ async function previewVoice(voice, forceSynthesize = false) {
         pitchHz: parseHz(voice.pitch),
         ratePct: parsePct(voice.rate)
       });
-      showToast(`🗣️ Vista previa instantánea (${info.voiceUsed}) · Pulsa "Speak It" para generar audio neuronal WAV.`);
-    } catch (e) {
+      showToast(`🗣️ Vista previa instantánea (${info.voiceUsed}) · Pulsa "Speak It" para síntesis neuronal WAV.`);
+    } catch (_) {
       showToast("Pulsa 'Usar' y luego 'Speak It' para generar el audio neuronal.");
     }
     state.currentlyPlayingVoiceId = null;
@@ -591,31 +963,15 @@ async function previewVoice(voice, forceSynthesize = false) {
     return;
   }
 
-  // Synthesize via Browser Piper ONNX
   try {
-    const spec = resolvePiperVoiceSpec(voice);
-    const meta = PIPER_MODELS[spec.modelId];
-    const result = await synthesizeInBrowser({
+    const res = await synthesizeVoiceAudio({
       text: sampleText,
       voice,
       pitchHz: parseHz(voice.pitch),
       ratePct: parsePct(voice.rate),
-      dspProfile: voice.dspProfile || "natural",
-      onProgress: prog => {
-        if (!prog.cached) {
-          setEngineProgress(
-            true,
-            `🧠 Descargando modelo neuronal ${meta ? meta.name : spec.modelId} (${prog.loadedMB} / ${prog.totalMB} MB)...`,
-            prog.percent
-          );
-        }
-      }
+      dspProfile: voice.dspProfile || "natural"
     });
-    setEngineProgress(false);
-    await refreshCachedModelsStatus();
-    renderDownloadableModels();
-
-    const objUrl = URL.createObjectURL(result.blob);
+    const objUrl = URL.createObjectURL(res.blob);
     state.previewAudio.src = objUrl;
     state.previewAudio.onended = () => {
       state.currentlyPlayingVoiceId = null;
@@ -623,7 +979,6 @@ async function previewVoice(voice, forceSynthesize = false) {
     };
     await state.previewAudio.play();
   } catch (err) {
-    setEngineProgress(false);
     state.currentlyPlayingVoiceId = null;
     renderVoiceModal();
     showToast(`Aviso en vista previa: ${err.message}`);
@@ -658,11 +1013,10 @@ async function synthesizeMainText() {
   const engineMode = document.getElementById("engineModeSelect").value;
   const emoIntensity = (parseInt(document.getElementById("emoIntensityRange").value, 10) || 80) / 100;
 
-  // Mode 1: Instant Browser Speech (Zero download)
   if (engineMode === "browser-instant") {
     try {
       const info = speakInstantBrowserVoice({ text, voice, pitchHz: finalHz, ratePct: finalPct });
-      showToast(`🗣️ Reproduciendo con voz instantánea: ${info.voiceUsed}. (Cambia a "Neuronal Autónomo" para descargar el WAV).`);
+      showToast(`🗣️ Reproduciendo con voz instantánea: ${info.voiceUsed}.`);
     } catch (err) {
       showToast(`Error: ${err.message}`);
     }
@@ -671,77 +1025,22 @@ async function synthesizeMainText() {
 
   const btn = document.getElementById("btnSynthesizeMain");
   const btnText = document.getElementById("btnSynthesizeText");
+  const studioBadge = document.getElementById("activeCloneStatusBadge");
   btn.disabled = true;
-  btnText.textContent = "Sintetizando voz neuronal...";
+  btnText.textContent = "Generando voz...";
 
   try {
-    // Optional Mode 3: Only if user explicitly picked "Servidor Node Local Opcional"
-    if (engineMode === "local-proxy") {
-      try {
-        const res = await fetch("http://localhost:3000/api/tts/synthesize", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            text,
-            voiceId: voice.id,
-            noizVoiceId: voice.noizVoiceId,
-            voiceName: voice.name,
-            shortName: voice.shortName,
-            pitch: `${finalHz >= 0 ? "+" : ""}${finalHz}Hz`,
-            rate: `${finalPct >= 0 ? "+" : ""}${finalPct}%`,
-            speed: Number((1 + finalPct / 100).toFixed(2)),
-            modelId: state.activeModelId,
-            emo: state.activeEmotionJson,
-            dspProfile,
-            apiKey: state.noizApiKey || ""
-          })
-        });
-        const data = await res.json();
-        if (res.ok && data.audioUrl) {
-          const fullUrl = data.audioUrl.startsWith("http") ? data.audioUrl : `http://localhost:3000${data.audioUrl}`;
-          const audioResp = await fetch(fullUrl);
-          const blob = await audioResp.blob();
-          await finalizeGeneratedBlob(blob, text, voice, "local-server-3000", "mp3");
-          return;
-        }
-      } catch (_) {
-        showToast("Servidor local (puerto 3000) apagado → cambiando automáticamente a Motor Neuronal Autónomo en Navegador...");
-      }
-    }
-
-    // Default Mode: 100% Autonomous Browser Piper ONNX Engine (Zero server!)
-    const spec = resolvePiperVoiceSpec(voice);
-    const meta = PIPER_MODELS[spec.modelId];
-
-    const result = await synthesizeInBrowser({
+    const res = await synthesizeVoiceAudio({
       text,
       voice,
       pitchHz: finalHz,
       ratePct: finalPct,
       dspProfile,
-      emotionalIntensity: emoIntensity,
-      onProgress: prog => {
-        if (!prog.cached) {
-          setEngineProgress(
-            true,
-            `🧠 Descargando modelo neuronal ${meta ? meta.name : spec.modelId} (${prog.loadedMB} / ${prog.totalMB} MB)...`,
-            prog.percent
-          );
-        }
-      }
+      emoIntensity,
+      onStatusUpdate: (mode, label) => updateCloneStatusBadge(studioBadge, mode, label)
     });
 
-    setEngineProgress(false);
-    await refreshCachedModelsStatus();
-    renderDownloadableModels();
-
-    await finalizeGeneratedBlob(
-      result.blob,
-      text,
-      voice,
-      `Neuronal Autónomo (${spec.modelId})`,
-      "wav"
-    );
+    await finalizeGeneratedBlob(res.blob, text, voice, res.engineLabel, res.ext);
   } catch (err) {
     setEngineProgress(false);
     console.error("Synthesis error:", err);
@@ -784,7 +1083,6 @@ async function finalizeGeneratedBlob(blob, text, voice, engineLabel, ext = "wav"
   saveLocalUserData();
   renderHistory();
 
-  // Show master player
   const card = document.getElementById("audioResultCard");
   card.classList.remove("hidden");
   document.getElementById("resultSourceBadge").textContent = `✓ ${engineLabel}`;
@@ -801,11 +1099,388 @@ async function finalizeGeneratedBlob(blob, text, voice, engineLabel, ext = "wav"
   mainAudio.play().catch(() => {});
   drawWaveformAnimation(mainAudio);
 
-  showToast(`✓ Audio neuronal listo (${entry.sizeKB} KB). Pulsa "⬇ Descargar ${ext.toUpperCase()}" para guardarlo en tu PC.`);
+  showToast(`✓ Audio listo (${entry.sizeKB} KB) · ${engineLabel}`);
 }
 
 // ============================================================================
-// 9. MULTI-SPEAKER DIALOGUE BLOCKS & 100% BROWSER STITCHING
+// 10. REAL ZERO-SHOT VOICE CLONER MODAL LOGIC (MODO A + MODO B + MIC + ATTACH)
+// ============================================================================
+function switchDesignerMode(mode) {
+  state.designerMode = mode;
+  document.querySelectorAll(".cloner-mode-tab").forEach(t => {
+    t.classList.toggle("active", t.getAttribute("data-designer-mode") === mode);
+  });
+  document.getElementById("clonerPaneReal").classList.toggle("hidden", mode !== "clone");
+  document.getElementById("clonerPaneParametric").classList.toggle("hidden", mode !== "design");
+  refreshActiveVoiceCloneBadge();
+}
+
+async function processCloneReferenceFile(fileOrBlob, displayFilename = "grabacion_voz.wav") {
+  const clonerBadge = document.getElementById("clonerModeStatusBadge");
+  updateCloneStatusBadge(clonerBadge, "cloning", "⏳ Analizando F0, formantes y cadencia...");
+
+  try {
+    const [norm, profile] = await Promise.all([
+      normalizeAudioToCleanWav(fileOrBlob, 30),
+      analyzeVoiceReferenceAudio(fileOrBlob)
+    ]);
+
+    if (state.pendingClone && state.pendingClone.refUrl) {
+      URL.revokeObjectURL(state.pendingClone.refUrl);
+    }
+
+    const refUrl = URL.createObjectURL(norm.wavBlob);
+    state.pendingClone = {
+      wavBlob: norm.wavBlob,
+      filename: displayFilename,
+      durationSec: norm.durationSec,
+      acousticProfile: profile,
+      clonedVoiceId: null,
+      refUrl
+    };
+
+    // Show preview player + acoustic readout
+    const previewBox = document.getElementById("cloneReferencePreviewBox");
+    previewBox.classList.remove("hidden");
+    document.getElementById("cloneRefFileLabel").textContent = `✓ Referencia lista: ${displayFilename} (${norm.durationSec}s → WAV 24kHz limpio)`;
+    document.getElementById("cloneRefAudioPlayer").src = refUrl;
+
+    const readout = document.getElementById("acousticProfileReadout");
+    readout.innerHTML = `
+      <span class="acoustic-stat-chip">🎵 F0 Fundamental: ${profile.f0Hz} Hz</span>
+      <span class="acoustic-stat-chip">👤 Detectado: ${profile.detectedGender} · ${profile.detectedAge}</span>
+      <span class="acoustic-stat-chip">📊 Rango Dinámico: ${profile.dynamicRangeDb} dB</span>
+      <span class="acoustic-stat-chip">✨ Brillo Formantes: ${profile.spectralBrightnessHz} Hz</span>
+      <span class="acoustic-stat-chip">🎛️ Perfil DSP Auto: ${profile.recommendedDsp} (${profile.recommendedPitchHz >= 0 ? "+" : ""}${profile.recommendedPitchHz}Hz)</span>
+    `;
+
+    // Auto-populate parametric fallback controls so offline DSP matches closely
+    document.getElementById("designVoiceGender").value = profile.detectedGender;
+    document.getElementById("designVoiceAge").value = profile.detectedAge;
+    document.getElementById("designDspProfile").value = profile.recommendedDsp;
+    document.getElementById("designPitchRange").value = profile.recommendedPitchHz;
+    document.getElementById("designRateRange").value = profile.recommendedRatePct;
+    document.getElementById("designPitchLabel").textContent = `${profile.recommendedPitchHz >= 0 ? "+" : ""}${profile.recommendedPitchHz}Hz`;
+    document.getElementById("designRateLabel").textContent = `${profile.recommendedRatePct >= 0 ? "+" : ""}${profile.recommendedRatePct}%`;
+
+    const baseSelect = document.getElementById("designBaseVoiceSelect");
+    if (baseSelect && profile.recommendedBaseModel) {
+      baseSelect.value = profile.recommendedBaseModel;
+    }
+
+    if (!document.getElementById("designVoiceName").value.trim()) {
+      const cleanTitle = displayFilename.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").slice(0, 28);
+      document.getElementById("designVoiceName").value = cleanTitle || "Mi Voz Clonada";
+    }
+
+    refreshActiveVoiceCloneBadge();
+    showToast(`✓ Perfil acústico extraído (F0: ${profile.f0Hz}Hz · ${profile.detectedGender} · ${profile.detectedAge}). ¡Pulsa "▶ Probar voz diseñada / clonada"!`);
+  } catch (err) {
+    console.error("Audio analysis error:", err);
+    refreshActiveVoiceCloneBadge();
+    showToast(`Error leyendo el audio: ${err.message}`);
+  }
+}
+
+function buildDraftVoiceFromModal() {
+  const isCloneMode = state.designerMode === "clone";
+  const profile = isCloneMode && state.pendingClone ? state.pendingClone.acousticProfile : null;
+  const name = document.getElementById("designVoiceName").value.trim() || (isCloneMode ? "Mi Voz Clonada" : "Mi Voz Diseñada");
+  const subtitle = document.getElementById("designVoiceSubtitle").value.trim();
+  const gender = profile ? profile.detectedGender : document.getElementById("designVoiceGender").value;
+  const age = profile ? profile.detectedAge : document.getElementById("designVoiceAge").value;
+  const dspProfile = profile ? profile.recommendedDsp : document.getElementById("designDspProfile").value;
+  const pitchHz = profile ? profile.recommendedPitchHz : parseInt(document.getElementById("designPitchRange").value, 10) || 0;
+  const ratePct = profile ? profile.recommendedRatePct : parseInt(document.getElementById("designRateRange").value, 10) || 0;
+  const piperModelId = profile
+    ? profile.recommendedBaseModel
+    : document.getElementById("designBaseVoiceSelect").value || "es_ES-sharvard-medium";
+  const piperSpeakerId = profile
+    ? profile.recommendedSpeakerId
+    : piperModelId === "es_ES-sharvard-medium" && gender === "Femenino"
+    ? 1
+    : 0;
+
+  return {
+    id: state.editingCustomVoiceId || `custom-${Date.now()}`,
+    noizVoiceId: state.pendingClone?.clonedVoiceId || null,
+    cloned_voice_id: state.pendingClone?.clonedVoiceId || null,
+    name,
+    displayNameClean: name,
+    subtitle:
+      subtitle ||
+      (isCloneMode && profile
+        ? `Clon Zero-Shot (F0 ${profile.f0Hz}Hz · ${age} · ${gender})`
+        : `Voz personalizada · ${age} · ${gender}`),
+    shortName: piperModelId,
+    piperModelId,
+    piperSpeakerId,
+    language: "es",
+    locale: "es-ES",
+    country: isCloneMode ? "Voz Clonada" : "Personalizada",
+    flag: isCloneMode ? "🧬" : "✨",
+    gender,
+    age,
+    styles: [dspProfile === "warm_elder" || dspProfile === "warm" ? "Cálido" : "Natural"],
+    category: "custom",
+    avatar:
+      age === "Mayor" && gender === "Masculino"
+        ? "https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=240&auto=format&fit=crop&q=80"
+        : "https://noiz.ai/resource/img/tts/voice_clone_poster_1.jpg",
+    realAudioUrl: null,
+    hasReferenceAudio: Boolean(isCloneMode && state.pendingClone && state.pendingClone.wavBlob),
+    refText: document.getElementById("cloneRefTranscriptInput")?.value.trim() || "",
+    acousticProfile: profile || null,
+    pitch: `${pitchHz >= 0 ? "+" : ""}${pitchHz}Hz`,
+    rate: `${ratePct >= 0 ? "+" : ""}${ratePct}%`,
+    dspProfile,
+    plays: "1",
+    likes: 1,
+    isCustom: true,
+    sampleText:
+      document.getElementById("designSampleText").value.trim() ||
+      `Hola, soy ${name}, tu nueva voz clonada en Noiz Studio V3 Pro.`
+  };
+}
+
+async function testDesignedOrClonedVoiceInModal() {
+  const testText = document.getElementById("designSampleText").value.trim();
+  if (!testText) {
+    showToast("Escribe una frase de prueba antes de generar.");
+    return;
+  }
+
+  if (state.designerMode === "clone" && !state.pendingClone) {
+    showToast("Sube un archivo de audio o graba con tu micrófono en Modo A antes de probar el clon.");
+    return;
+  }
+
+  const draftVoice = buildDraftVoiceFromModal();
+  const btn = document.getElementById("btnTestDesignedVoice");
+  const clonerBadge = document.getElementById("clonerModeStatusBadge");
+  const testBox = document.getElementById("designerTestOutputBox");
+  const testStatus = document.getElementById("designerTestStatusText");
+  const testPlayer = document.getElementById("designerTestAudioPlayer");
+  const dlLink = document.getElementById("btnDownloadDesignedTestWav");
+
+  btn.disabled = true;
+  btn.textContent = "⏳ Generando prueba de voz...";
+  updateCloneStatusBadge(clonerBadge, "cloning", "⏳ Clonando timbre desde audio...");
+
+  try {
+    // If user enabled Noiz Cloud upload + has API Key + has reference audio not yet uploaded -> upload first to get real cloned voice_id!
+    const wantNoizUpload = document.getElementById("chkUploadToNoizCloud")?.checked;
+    if (
+      state.designerMode === "clone" &&
+      wantNoizUpload &&
+      state.noizApiKey &&
+      state.pendingClone?.wavBlob &&
+      !state.pendingClone.clonedVoiceId &&
+      !state.customCloneEndpoint
+    ) {
+      try {
+        const uploaded = await cloneVoiceOnNoizApi({
+          apiKey: state.noizApiKey,
+          wavBlob: state.pendingClone.wavBlob,
+          displayName: draftVoice.name,
+          language: "es",
+          denoise: true
+        });
+        state.pendingClone.clonedVoiceId = uploaded.clonedVoiceId;
+        draftVoice.cloned_voice_id = uploaded.clonedVoiceId;
+        draftVoice.noizVoiceId = uploaded.clonedVoiceId;
+        showToast(`🧬 Voice ID clonado creado en Noiz.ai: ${uploaded.clonedVoiceId}`);
+      } catch (uploadErr) {
+        console.warn("Noiz upload skipped/fallback:", uploadErr.message);
+      }
+    }
+
+    const res = await synthesizeVoiceAudio({
+      text: testText,
+      voice: draftVoice,
+      pitchHz: parseHz(draftVoice.pitch),
+      ratePct: parsePct(draftVoice.rate),
+      dspProfile: draftVoice.dspProfile,
+      overrideRefBlob: state.designerMode === "clone" ? state.pendingClone?.wavBlob : null,
+      overrideRefText: draftVoice.refText,
+      overrideClonedId: draftVoice.cloned_voice_id,
+      onStatusUpdate: (mode, label) => updateCloneStatusBadge(clonerBadge, mode, label)
+    });
+
+    const url = URL.createObjectURL(res.blob);
+    testBox.classList.remove("hidden");
+    testStatus.textContent = `✓ ${res.engineLabel} (${(res.blob.size / 1024).toFixed(1)} KB)`;
+    testPlayer.src = url;
+    dlLink.href = url;
+    dlLink.download = `prueba_${draftVoice.name.replace(/[^a-zA-Z0-9_-]/g, "_")}.${res.ext}`;
+    testPlayer.play().catch(() => {});
+    showToast(`✓ Prueba generada (${res.engineLabel}). Escúchala y pulsa Guardar en "Mi voz".`);
+  } catch (err) {
+    refreshActiveVoiceCloneBadge();
+    showToast(`Error probando voz: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "▶ Probar voz diseñada / clonada";
+  }
+}
+
+async function saveDesignedOrClonedVoice() {
+  if (state.designerMode === "clone" && !state.pendingClone && !state.editingCustomVoiceId) {
+    showToast("Sube un archivo de audio o graba con tu micrófono en Modo A (o cambia a Modo B para diseño paramétrico).");
+    return;
+  }
+
+  const btn = document.getElementById("btnSaveDesignedVoice");
+  const clonerBadge = document.getElementById("clonerModeStatusBadge");
+  btn.disabled = true;
+  btn.textContent = "⏳ Guardando voz clonada...";
+
+  try {
+    const newVoice = buildDraftVoiceFromModal();
+
+    // If Mode A + Noiz API Key + not yet cloned on Noiz Cloud -> attempt real cloud cloning
+    const wantNoizUpload = document.getElementById("chkUploadToNoizCloud")?.checked;
+    if (
+      state.designerMode === "clone" &&
+      wantNoizUpload &&
+      state.noizApiKey &&
+      state.pendingClone?.wavBlob &&
+      !state.pendingClone.clonedVoiceId
+    ) {
+      updateCloneStatusBadge(clonerBadge, "cloning", "⏳ Subiendo audio a Noiz.ai Voice Clone API...");
+      try {
+        const uploaded = await cloneVoiceOnNoizApi({
+          apiKey: state.noizApiKey,
+          wavBlob: state.pendingClone.wavBlob,
+          displayName: newVoice.name,
+          language: "es",
+          denoise: true
+        });
+        newVoice.cloned_voice_id = uploaded.clonedVoiceId;
+        newVoice.noizVoiceId = uploaded.clonedVoiceId;
+        state.pendingClone.clonedVoiceId = uploaded.clonedVoiceId;
+      } catch (e) {
+        console.warn("Noiz Cloud clone fallback to local vault:", e.message);
+      }
+    }
+
+    // Save reference audio Blob into IndexedDB Voice Vault
+    if (state.pendingClone && state.pendingClone.wavBlob) {
+      await saveReferenceAudioToVault(newVoice.id, {
+        blob: state.pendingClone.wavBlob,
+        filename: state.pendingClone.filename,
+        mimeType: "audio/wav",
+        durationSec: state.pendingClone.durationSec,
+        refText: newVoice.refText,
+        acousticProfile: newVoice.acousticProfile
+      });
+      state.vaultVoiceIds.add(newVoice.id);
+      newVoice.hasReferenceAudio = true;
+    }
+
+    // Upsert into state.customVoices and state.voices
+    const existingCustomIdx = state.customVoices.findIndex(v => v.id === newVoice.id);
+    if (existingCustomIdx >= 0) {
+      state.customVoices[existingCustomIdx] = newVoice;
+    } else {
+      state.customVoices.unshift(newVoice);
+    }
+
+    const existingAllIdx = state.voices.findIndex(v => v.id === newVoice.id);
+    if (existingAllIdx >= 0) {
+      state.voices[existingAllIdx] = newVoice;
+    } else {
+      state.voices.unshift(newVoice);
+    }
+
+    await syncToFirestore(newVoice);
+    document.getElementById("navTotalVoicesCount").textContent = state.voices.length;
+    document.getElementById("voiceDesignerModal").classList.add("hidden");
+    state.editingCustomVoiceId = null;
+
+    selectActiveVoice(newVoice, false);
+    renderVoiceModal();
+    showToast(
+      `✓ ¡Voz "${newVoice.name}" guardada en "Mi voz" (${newVoice.cloned_voice_id ? `Noiz ID: ${newVoice.cloned_voice_id}` : "IndexedDB + Firebase"})!`
+    );
+  } catch (err) {
+    showToast(`Error guardando voz: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '💾 Guardar en "Mi voz" (IndexedDB + Firebase)';
+    refreshActiveVoiceCloneBadge();
+  }
+}
+
+// Attach / Change Reference Audio (.mp3/.wav) on ANY voice (e.g. Don Rafael, Coco, or any voice in library!)
+async function attachReferenceAudioToVoice(voiceId, file) {
+  const voice = state.voices.find(v => v.id === voiceId);
+  if (!voice || !file) return;
+
+  const studioBadge = document.getElementById("activeCloneStatusBadge");
+  updateCloneStatusBadge(studioBadge, "cloning", `⏳ Analizando referencia para ${voice.name}...`);
+  showToast(`📎 Procesando audio de referencia "${file.name}" para ${voice.name}...`);
+
+  try {
+    const [norm, profile] = await Promise.all([
+      normalizeAudioToCleanWav(file, 30),
+      analyzeVoiceReferenceAudio(file)
+    ]);
+
+    let clonedVoiceId = voice.cloned_voice_id || null;
+    if (state.noizApiKey) {
+      try {
+        const up = await cloneVoiceOnNoizApi({
+          apiKey: state.noizApiKey,
+          wavBlob: norm.wavBlob,
+          displayName: voice.name,
+          language: voice.language || "es",
+          denoise: true
+        });
+        clonedVoiceId = up.clonedVoiceId;
+      } catch (e) {
+        console.warn("Noiz API attach upload skipped:", e.message);
+      }
+    }
+
+    await saveReferenceAudioToVault(voice.id, {
+      blob: norm.wavBlob,
+      filename: file.name,
+      mimeType: "audio/wav",
+      durationSec: norm.durationSec,
+      refText: voice.refText || voice.sampleText || "",
+      acousticProfile: profile
+    });
+    state.vaultVoiceIds.add(voice.id);
+
+    const overridePatch = {
+      hasReferenceAudio: true,
+      cloned_voice_id: clonedVoiceId,
+      acousticProfile: profile,
+      pitch: `${profile.recommendedPitchHz >= 0 ? "+" : ""}${profile.recommendedPitchHz}Hz`,
+      rate: `${profile.recommendedRatePct >= 0 ? "+" : ""}${profile.recommendedRatePct}%`,
+      dspProfile: voice.id === "don-rafael-mayor" ? "warm_elder" : profile.recommendedDsp,
+      piperModelId: voice.piperModelId || profile.recommendedBaseModel,
+      piperSpeakerId: typeof voice.piperSpeakerId === "number" ? voice.piperSpeakerId : profile.recommendedSpeakerId
+    };
+
+    Object.assign(voice, overridePatch);
+    state.voiceOverrides[voice.id] = { ...(state.voiceOverrides[voice.id] || {}), ...overridePatch };
+
+    await syncToFirestore(voice);
+    if (state.selectedVoice && state.selectedVoice.id === voice.id) {
+      selectActiveVoice(voice, false);
+    }
+    renderVoiceModal();
+    showToast(`✓ Audio de referencia vinculado a "${voice.name}" (F0: ${profile.f0Hz}Hz · ${norm.durationSec}s). ¡Listo para clonar!`);
+  } catch (err) {
+    refreshActiveVoiceCloneBadge();
+    showToast(`Error cargando audio de referencia: ${err.message}`);
+  }
+}
+
+// ============================================================================
+// 11. MULTI-SPEAKER DIALOGUE BLOCKS & 100% BROWSER STITCHING
 // ============================================================================
 function addDialogueBlock(customVoice = null, initialText = "") {
   const ageRotation = ["Niño", "Mayor", "Adolescente", "Adulto", "Joven"];
@@ -921,7 +1596,7 @@ async function synthesizeFullDialogue() {
 }
 
 // ============================================================================
-// 10. WAVEFORM ANIMATION & CLIENT-SIDE DSP WAV RE-EXPORT
+// 12. WAVEFORM ANIMATION & CLIENT-SIDE DSP WAV RE-EXPORT
 // ============================================================================
 function drawWaveformAnimation(audioEl) {
   const canvas = document.getElementById("waveformCanvas");
@@ -1005,36 +1680,52 @@ async function exportDspWavFile() {
     const source = offlineCtx.createBufferSource();
     source.buffer = decoded;
 
-    const filter = offlineCtx.createBiquadFilter();
-    if (dspProfile === "child") {
-      filter.type = "peaking";
-      filter.frequency.value = 2600;
-      filter.gain.value = 6.5;
-    } else if (dspProfile === "teen") {
-      filter.type = "highshelf";
-      filter.frequency.value = 3200;
-      filter.gain.value = 4.5;
-    } else if (dspProfile === "elder") {
-      filter.type = "lowshelf";
-      filter.frequency.value = 240;
-      filter.gain.value = 5.5;
-    } else if (dspProfile === "horror") {
-      filter.type = "lowpass";
-      filter.frequency.value = 1750;
-    } else if (dspProfile === "telephone") {
-      filter.type = "bandpass";
-      filter.frequency.value = 1200;
-      filter.Q.value = 2.0;
-    } else if (dspProfile === "warm" || dspProfile === "broadcast") {
-      filter.type = "lowshelf";
-      filter.frequency.value = 180;
-      filter.gain.value = 4.5;
+    let lastNode = source;
+    if (dspProfile === "warm_elder") {
+      const chest = offlineCtx.createBiquadFilter();
+      chest.type = "lowshelf";
+      chest.frequency.value = 165;
+      chest.gain.value = 5.2;
+      const presence = offlineCtx.createBiquadFilter();
+      presence.type = "peaking";
+      presence.frequency.value = 2150;
+      presence.gain.value = 2.6;
+      lastNode.connect(chest);
+      chest.connect(presence);
+      lastNode = presence;
     } else {
-      filter.type = "allpass";
+      const filter = offlineCtx.createBiquadFilter();
+      if (dspProfile === "child") {
+        filter.type = "peaking";
+        filter.frequency.value = 2600;
+        filter.gain.value = 6.5;
+      } else if (dspProfile === "teen") {
+        filter.type = "highshelf";
+        filter.frequency.value = 3200;
+        filter.gain.value = 4.5;
+      } else if (dspProfile === "elder") {
+        filter.type = "lowshelf";
+        filter.frequency.value = 240;
+        filter.gain.value = 5.5;
+      } else if (dspProfile === "horror") {
+        filter.type = "lowpass";
+        filter.frequency.value = 1750;
+      } else if (dspProfile === "telephone") {
+        filter.type = "bandpass";
+        filter.frequency.value = 1200;
+        filter.Q.value = 2.0;
+      } else if (dspProfile === "warm" || dspProfile === "broadcast") {
+        filter.type = "lowshelf";
+        filter.frequency.value = 180;
+        filter.gain.value = 4.5;
+      } else {
+        filter.type = "allpass";
+      }
+      lastNode.connect(filter);
+      lastNode = filter;
     }
 
-    source.connect(filter);
-    filter.connect(offlineCtx.destination);
+    lastNode.connect(offlineCtx.destination);
     source.start(0);
 
     const renderedBuffer = await offlineCtx.startRendering();
@@ -1048,35 +1739,35 @@ async function exportDspWavFile() {
 }
 
 // ============================================================================
-// 11. DOWNLOAD SINGLE VOICE, BATCH PACKS & OFFLINE ONNX MODELS (100% BROWSER)
+// 13. DOWNLOAD SINGLE VOICE, BATCH PACKS & OFFLINE ONNX MODELS
 // ============================================================================
 async function downloadSingleVoicePack(voice) {
-  // If it's a local audio file hosted on IIS (like Coco!), download directly!
-  if (voice.realAudioUrl && voice.realAudioUrl.startsWith("/")) {
+  const vaultRec = await getReferenceAudioFromVault(voice.id);
+  if (vaultRec && vaultRec.blob) {
+    const safeName = (voice.displayNameClean || voice.name).replace(/[^a-zA-Z0-9_-]/g, "_");
+    triggerBlobDownload(vaultRec.blob, `${safeName}_referencia.wav`);
+    showToast(`✓ Audio de referencia de "${voice.name}" descargado.`);
+    return;
+  }
+
+  if (voice.realAudioUrl && (voice.realAudioUrl.startsWith("./") || voice.realAudioUrl.startsWith("/"))) {
     triggerBlobDownload(voice.realAudioUrl, `${voice.displayNameClean || voice.name}_original.mp3`);
     showToast(`✓ Descargando audio original de "${voice.name}"...`);
     return;
   }
 
-  // Otherwise synthesize a high-quality WAV sample directly in the browser and download it!
   showToast(`🧠 Generando muestra WAV de "${voice.name}" para descargar...`);
   try {
-    const res = await synthesizeInBrowser({
+    const res = await synthesizeVoiceAudio({
       text: voice.sampleText || `Hola, soy ${voice.displayNameClean || voice.name}, una voz lista para tus proyectos.`,
       voice,
       pitchHz: parseHz(voice.pitch),
       ratePct: parsePct(voice.rate),
-      dspProfile: voice.dspProfile || "natural",
-      onProgress: prog => {
-        if (!prog.cached) {
-          setEngineProgress(true, `Descargando modelo neuronal (${prog.loadedMB} / ${prog.totalMB} MB)...`, prog.percent);
-        }
-      }
+      dspProfile: voice.dspProfile || "natural"
     });
-    setEngineProgress(false);
     const safeName = (voice.displayNameClean || voice.name).replace(/[^a-zA-Z0-9_-]/g, "_");
-    triggerBlobDownload(res.blob, `${safeName}_muestra.wav`);
-    showToast(`✓ Muestra WAV de "${voice.name}" descargada en tu PC.`);
+    triggerBlobDownload(res.blob, `${safeName}_muestra.${res.ext}`);
+    showToast(`✓ Muestra de "${voice.name}" descargada en tu PC.`);
   } catch (err) {
     setEngineProgress(false);
     showToast(`Error descargando voz: ${err.message}`);
@@ -1167,7 +1858,7 @@ async function startBrowserModelPrefetch(modelId) {
 }
 
 // ============================================================================
-// 12. RENDER HISTORY & DESIGNER BASE VOICES
+// 14. RENDER HISTORY, DESIGNER BASE VOICES & LOCAL EMOTION ENHANCER
 // ============================================================================
 function renderHistory() {
   const list = document.getElementById("historyList");
@@ -1207,9 +1898,6 @@ function populateDesignerBaseVoices() {
     .join("");
 }
 
-// ============================================================================
-// 13. CLIENT-SIDE AUTO-EMOTIONS ENHANCER (100% INDEPENDENT)
-// ============================================================================
 function enhanceEmotionsLocally(text) {
   const sentences = text.trim().split(/(?<=[.!?¡¿])\s+/);
   return sentences
@@ -1221,7 +1909,7 @@ function enhanceEmotionsLocally(text) {
       if (lower.includes("secreto") || lower.includes("silencio") || lower.includes("oscuridad") || lower.includes("noche") || lower.includes("miedo")) {
         return `[Whisper] ${s} [Sigh]`;
       }
-      if (lower.includes("triste") || lower.includes("recuerdo") || lower.includes("años") || lower.includes("jamás") || lower.includes("misericordia")) {
+      if (lower.includes("triste") || lower.includes("recuerdo") || lower.includes("años") || lower.includes("sabiduría") || lower.includes("misericordia")) {
         return `[Sigh] ${s}`;
       }
       if (s.includes("¡") || s.includes("!")) {
@@ -1236,7 +1924,7 @@ function enhanceEmotionsLocally(text) {
 }
 
 // ============================================================================
-// 14. EVENT LISTENERS
+// 15. EVENT LISTENERS
 // ============================================================================
 document.addEventListener("DOMContentLoaded", () => {
   setupFirebaseAuth();
@@ -1253,7 +1941,6 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  // Go to Models View button
   const btnGoToModels = document.getElementById("btnGoToModelsView");
   if (btnGoToModels) {
     btnGoToModels.addEventListener("click", () => {
@@ -1264,21 +1951,20 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Prefetch Top Spanish Models button
   const btnPrefetchAll = document.getElementById("btnPrefetchTopSpanishModels");
   if (btnPrefetchAll) {
     btnPrefetchAll.addEventListener("click", async () => {
-      showToast("⚡ Precargando los 3 modelos principales de Español (España, México F y México M)...");
-      for (const mId of ["es_ES-sharvard-medium", "es_MX-claude-high", "es_MX-ald-medium"]) {
+      showToast("⚡ Precargando modelos principales de Español (Sharvard, Claude, DaveFX)...");
+      for (const mId of ["es_ES-sharvard-medium", "es_MX-claude-high", "es_ES-davefx-medium"]) {
         if (!state.cachedModelIds.has(mId)) {
           await startBrowserModelPrefetch(mId);
         }
       }
-      showToast("✓ ¡Listo! Todos los modelos principales de Español quedaron guardados offline.");
+      showToast("✓ ¡Modelos principales de Español guardados offline en tu navegador!");
     });
   }
 
-  // Right Inspector Tabs (Settings / History)
+  // Right Inspector Tabs
   document.querySelectorAll(".inspector-tab").forEach(tab => {
     tab.addEventListener("click", () => {
       document.querySelectorAll(".inspector-tab").forEach(t => t.classList.remove("active"));
@@ -1287,6 +1973,35 @@ document.addEventListener("DOMContentLoaded", () => {
       document.querySelectorAll(".inspector-tab-content").forEach(c => c.classList.remove("active"));
       document.getElementById(`inspector-${target}`).classList.add("active");
     });
+  });
+
+  // Save Custom Zero-Shot Endpoint URL in Settings
+  document.getElementById("btnSaveCustomEndpoint").addEventListener("click", async () => {
+    state.customCloneEndpoint = document.getElementById("customCloneEndpointInput").value.trim();
+    updateCustomEndpointUI();
+    await syncToFirestore();
+    showToast(
+      state.customCloneEndpoint
+        ? `✓ Motor Zero-Shot configurado: ${state.customCloneEndpoint}`
+        : "URL de motor propio limpiada (usando Modo Offline DSP / Noiz API)."
+    );
+  });
+
+  // Global Attach Reference Audio Input ("📎 Cargar/Cambiar audio de referencia")
+  const attachInput = document.getElementById("attachRefAudioInput");
+  document.getElementById("btnAttachRefActiveVoice").addEventListener("click", () => {
+    if (!state.selectedVoice) return;
+    state.attachTargetVoiceId = state.selectedVoice.id;
+    attachInput.value = "";
+    attachInput.click();
+  });
+
+  attachInput.addEventListener("change", async e => {
+    const file = e.target.files && e.target.files[0];
+    if (file && state.attachTargetVoiceId) {
+      await attachReferenceAudioToVoice(state.attachTargetVoiceId, file);
+    }
+    state.attachTargetVoiceId = null;
   });
 
   // Model Selector Cards (v3, v2, v1)
@@ -1298,7 +2013,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const emoGroup = document.getElementById("emotionalIntensityGroup");
       if (state.activeModelId === "v1") emoGroup.classList.add("hidden");
       else emoGroup.classList.remove("hidden");
-      showToast(`Perfil de modelo activo: ${card.querySelector("strong").textContent}`);
+      showToast(`Modelo activo: ${card.querySelector("strong").textContent}`);
     });
   });
 
@@ -1336,7 +2051,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  // Auto-Emotion Enhance Button (100% Client-Side)
+  // Auto-Emotion Enhance
   ["btnEmotionEnhance", "btnEmotionEnhanceTop"].forEach(id => {
     const el = document.getElementById(id);
     if (el) {
@@ -1350,7 +2065,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // Quick Age & Gender Selector Bar
+  // Quick Age & Gender Selector Bar (Don Rafael is #1 for Mayor + Masculino!)
   document.querySelectorAll(".quick-age-btn").forEach(btn => {
     btn.addEventListener("click", () => {
       document.querySelectorAll(".quick-age-btn").forEach(b => b.classList.remove("active"));
@@ -1370,7 +2085,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  // Professional Script Templates
+  // Professional Script Templates (Includes Coco + Don Rafael!)
   document.querySelectorAll(".template-chip").forEach(chip => {
     chip.addEventListener("click", () => {
       const type = chip.getAttribute("data-template");
@@ -1380,6 +2095,10 @@ document.addEventListener("DOMContentLoaded", () => {
         const v = state.voices.find(x => x.noizVoiceId === "c0750aac") || state.voices[0];
         if (v) selectActiveVoice(v, false);
         input.value = "María madre de gracias, madre de piedad y misericordia, en la vida y en la muerte ampáranos gran señora. Amén. Oh Jesús mío, perdona nuestras culpas y pecados, líbranos del fuego del infierno, lleva al cielo a todas las almas.";
+      } else if (type === "don-rafael") {
+        const v = state.voices.find(x => x.id === "don-rafael-mayor") || state.voices.find(x => x.age === "Mayor" && x.gender === "Masculino");
+        if (v) selectActiveVoice(v, false);
+        input.value = "Siéntate un momento, hijo mío. Con el paso de los años uno aprende que la verdadera sabiduría no está en correr más rápido, sino en escuchar con el corazón y hablar con serenidad.";
       } else if (type === "podcast") {
         const v = state.voices.find(x => x.noizVoiceId === "b0a1531a") || state.voices[0];
         if (v) selectActiveVoice(v, false);
@@ -1392,10 +2111,6 @@ document.addEventListener("DOMContentLoaded", () => {
         const v = state.voices.find(x => x.age === "Adolescente") || state.voices[3];
         if (v) selectActiveVoice(v, false);
         input.value = "[Laugh] ¡Qué pasa gente! No se vayan a perder este reto épico que estamos probando hoy en directo, quédense hasta el final del video.";
-      } else if (type === "elder") {
-        const v = state.voices.find(x => x.noizVoiceId === "4439e68a") || state.voices.find(x => x.age === "Mayor");
-        if (v) selectActiveVoice(v, false);
-        input.value = "[Sigh] Siéntate a mi lado, hijo. A lo largo de ochenta inviernos he aprendido que los recuerdos más valiosos se guardan en el corazón.";
       } else if (type === "horror") {
         const v = state.voices.find(x => x.noizVoiceId === "9ecc8449") || state.voices.find(x => x.name.includes("Terror"));
         if (v) selectActiveVoice(v, false);
@@ -1403,15 +2118,15 @@ document.addEventListener("DOMContentLoaded", () => {
       } else if (type === "dialogue") {
         const isabela = state.voices.find(x => x.noizVoiceId === "b0a1531a") || state.voices[0];
         const kid = state.voices.find(x => x.age === "Niño" && x.gender === "Femenino") || state.voices[10];
-        const elder = state.voices.find(x => x.age === "Mayor" && x.gender === "Masculino") || state.voices[20];
+        const donRafael = state.voices.find(x => x.id === "don-rafael-mayor") || state.voices.find(x => x.age === "Mayor" && x.gender === "Masculino");
         if (isabela) selectActiveVoice(isabela, false);
         input.value = "Esta tarde, en la vieja biblioteca del pueblo, la pequeña Sofía encontró un libro cubierto de polvo dorado.";
         state.dialogueBlocks = [
-          { id: "d1", voice: kid, text: "[Giggle] ¡Abuelo, mira este libro! ¡Las páginas brillan cuando las toco!" },
-          { id: "d2", voice: elder, text: "[Chuckles] Con cuidado, pequeña. Ese libro guarda los secretos de nuestros antepasados." }
+          { id: "d1", voice: kid, text: "[Giggle] ¡Abuelo Rafael, mira este libro! ¡Las páginas brillan cuando las toco!" },
+          { id: "d2", voice: donRafael, text: "[Chuckles] Con cuidado, pequeña. Ese libro guarda las historias más hermosas de nuestra familia." }
         ];
         renderDialogueBlocks();
-        showToast("🎬 Modo Diálogo Multi-Voz cargado con 3 locutores distintos.");
+        showToast("🎬 Modo Diálogo Multi-Voz cargado (Narradora + Niña + Don Rafael).");
       }
 
       document.getElementById("charCount").textContent = input.value.length;
@@ -1467,7 +2182,6 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // Delegated events on Dialogue Blocks List
   document.getElementById("dialogueBlocksList").addEventListener("click", e => {
     const changeBtn = e.target.closest("[data-change-dlg-voice]");
     if (changeBtn) {
@@ -1556,17 +2270,15 @@ document.addEventListener("DOMContentLoaded", () => {
   // Synthesize Main Button
   document.getElementById("btnSynthesizeMain").addEventListener("click", synthesizeMainText);
 
-  // Play/Pause result button
   document.getElementById("btnPlayPauseResult").addEventListener("click", () => {
     const audioEl = document.getElementById("mainAudioElement");
     if (audioEl.paused) audioEl.play();
     else audioEl.pause();
   });
 
-  // Export WAV DSP button
   document.getElementById("btnDownloadWavDsp").addEventListener("click", exportDspWavFile);
 
-  // History list clicks (Loads audio from IndexedDB!)
+  // History list clicks
   document.getElementById("historyList").addEventListener("click", async e => {
     const playBtn = e.target.closest("[data-play-history-id]");
     const dlBtn = e.target.closest("[data-dl-history-id]");
@@ -1578,7 +2290,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!url) {
       const blob = await getAudioBlobFromDB(targetId);
       if (!blob) {
-        showToast("Este audio fue generado en una sesión anterior sin caché en navegador. Pulsa 'Speak It' para generarlo de nuevo.");
+        showToast("Este audio fue generado en una sesión anterior sin caché. Pulsa 'Speak It' para regenerarlo.");
         return;
       }
       url = URL.createObjectURL(blob);
@@ -1622,7 +2334,6 @@ document.addEventListener("DOMContentLoaded", () => {
     renderVoiceModal();
   });
 
-  // Local instant search button (works 100% standalone across all 608 voices)
   ["btnSearchLiveNoiz", "btnLoadMoreLiveNoiz", "btnSeeAllVoices"].forEach(id => {
     const el = document.getElementById(id);
     if (el) {
@@ -1630,12 +2341,12 @@ document.addEventListener("DOMContentLoaded", () => {
         state.filters.language = "all";
         document.getElementById("filterLanguage").value = "all";
         renderVoiceModal();
-        showToast(`Mostrando todas las ${getFilteredVoices().length} voces disponibles en el catálogo autónomo.`);
+        showToast(`Mostrando todas las ${getFilteredVoices().length} voces disponibles en el catálogo.`);
       });
     }
   });
 
-  // Modal Dropdown Filters
+  // Modal Filters
   document.getElementById("filterLanguage").addEventListener("change", e => {
     state.filters.language = e.target.value;
     renderVoiceModal();
@@ -1701,7 +2412,7 @@ document.addEventListener("DOMContentLoaded", () => {
     showToast(`✓ Catálogo de ${visible.length} voces exportado en JSON.`);
   });
 
-  // Delegated clicks inside Voice Selector Modal
+  // Delegated clicks inside Voice Selector Modal (Preview, Usar, Fav, Attach Ref, Re-clone, Download, Delete)
   voiceModal.addEventListener("click", async e => {
     const actionEl = e.target.closest("[data-action]");
     if (!actionEl) return;
@@ -1723,25 +2434,41 @@ document.addEventListener("DOMContentLoaded", () => {
       else state.favorites.add(voiceId);
       renderVoiceModal();
       syncToFirestore();
+    } else if (action === "attach-ref") {
+      e.stopPropagation();
+      state.attachTargetVoiceId = voice.id;
+      attachInput.value = "";
+      attachInput.click();
+    } else if (action === "reclone") {
+      e.stopPropagation();
+      voiceModal.classList.add("hidden");
+      openVoiceClonerModal(voice.hasReferenceAudio ? "clone" : "design", voice);
     } else if (action === "download-voice") {
       e.stopPropagation();
       downloadSingleVoicePack(voice);
+    } else if (action === "delete-custom") {
+      e.stopPropagation();
+      state.customVoices = state.customVoices.filter(v => v.id !== voiceId);
+      state.voices = state.voices.filter(v => v.id !== voiceId);
+      state.favorites.delete(voiceId);
+      state.vaultVoiceIds.delete(voiceId);
+      await deleteReferenceAudioFromVault(voiceId);
+      await deleteVoiceFromFirestore(voiceId);
+      await syncToFirestore();
+      document.getElementById("navTotalVoicesCount").textContent = state.voices.length;
+      renderVoiceModal();
+      showToast(`🗑️ Voz "${voice.name}" eliminada de Mi voz.`);
     }
   });
 
-  // Download Center Batch Pack Buttons
+  // Download Center Batch Packs & ONNX Models
   document.querySelectorAll("[data-pack-age]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      downloadBatchVoicesByAge(btn.getAttribute("data-pack-age"));
-    });
+    btn.addEventListener("click", () => downloadBatchVoicesByAge(btn.getAttribute("data-pack-age")));
   });
 
-  // Download Center ONNX Model Buttons (Prefetch directly into Browser Offline Cache)
   document.getElementById("onnxModelsGrid").addEventListener("click", e => {
     const dlBtn = e.target.closest("[data-model-dl]");
-    if (dlBtn) {
-      startBrowserModelPrefetch(dlBtn.getAttribute("data-model-dl"));
-    }
+    if (dlBtn) startBrowserModelPrefetch(dlBtn.getAttribute("data-model-dl"));
   });
 
   // Import Script Modal
@@ -1750,9 +2477,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const el = document.getElementById(id);
     if (el) el.addEventListener("click", () => importModal.classList.remove("hidden"));
   });
-  document.getElementById("btnCloseImportModal").addEventListener("click", () => {
-    importModal.classList.add("hidden");
-  });
+  document.getElementById("btnCloseImportModal").addEventListener("click", () => importModal.classList.add("hidden"));
   document.getElementById("btnProcessImportedScript").addEventListener("click", () => {
     const raw = document.getElementById("importScriptTextarea").value.trim();
     if (!raw) return;
@@ -1768,8 +2493,8 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!matchedVoice) {
         if (speakerHint.includes("niño") || speakerHint.includes("niña")) {
           matchedVoice = state.voices.find(v => v.age === "Niño");
-        } else if (speakerHint.includes("abuel") || speakerHint.includes("mayor")) {
-          matchedVoice = state.voices.find(v => v.age === "Mayor");
+        } else if (speakerHint.includes("abuel") || speakerHint.includes("mayor") || speakerHint.includes("rafael")) {
+          matchedVoice = state.voices.find(v => v.id === "don-rafael-mayor") || state.voices.find(v => v.age === "Mayor");
         } else if (speakerHint.includes("adolesc") || speakerHint.includes("joven")) {
           matchedVoice = state.voices.find(v => v.age === "Adolescente");
         } else {
@@ -1790,33 +2515,157 @@ document.addEventListener("DOMContentLoaded", () => {
     showToast(`✓ Guion importado con ${lines.length} bloques de locutor.`);
   });
 
-  // API Key Modal (Saved in localStorage)
+  // API Key Modal
   const apiKeyModal = document.getElementById("apiKeyModal");
   document.getElementById("btnOpenApiKeyModal").addEventListener("click", () => {
     document.getElementById("noizApiKeyInput").value = state.noizApiKey || "";
     apiKeyModal.classList.remove("hidden");
   });
-  document.getElementById("btnCloseApiKeyModal").addEventListener("click", () => {
-    apiKeyModal.classList.add("hidden");
-  });
+  document.getElementById("btnCloseApiKeyModal").addEventListener("click", () => apiKeyModal.classList.add("hidden"));
   document.getElementById("btnSaveApiKey").addEventListener("click", () => {
     state.noizApiKey = document.getElementById("noizApiKeyInput").value.trim();
     saveLocalUserData();
     updateApiKeyBadge();
+    refreshActiveVoiceCloneBadge();
     apiKeyModal.classList.add("hidden");
-    showToast(state.noizApiKey ? "✓ API Key guardada en tu navegador." : "API Key eliminada.");
+    showToast(state.noizApiKey ? "✓ API Key de Noiz.ai guardada (Clonación v3 habilitada)." : "API Key eliminada.");
   });
 
-  // Voice Designer Modal (100% Autonomous LocalStorage + Firebase)
+  // =========================================================================
+  // UPGRADED VOICE CLONER & DESIGNER MODAL EVENTS (MODO A + MODO B)
+  // =========================================================================
   const designerModal = document.getElementById("voiceDesignerModal");
-  ["btnOpenVoiceDesigner", "btnOpenDesignerTop", "btnShortcutClone", "btnShortcutDesign"].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.addEventListener("click", () => designerModal.classList.remove("hidden"));
-  });
-  document.getElementById("btnCloseDesignerModal").addEventListener("click", () => {
+
+  async function openVoiceClonerModal(initialMode = "clone", voiceToEdit = null) {
+    state.editingCustomVoiceId = voiceToEdit ? voiceToEdit.id : null;
+    document.getElementById("designerTestOutputBox").classList.add("hidden");
+    switchDesignerMode(initialMode);
+
+    if (voiceToEdit) {
+      document.getElementById("designVoiceName").value = voiceToEdit.name || "";
+      document.getElementById("designVoiceSubtitle").value = voiceToEdit.subtitle || "";
+      document.getElementById("cloneRefTranscriptInput").value = voiceToEdit.refText || "";
+      document.getElementById("designSampleText").value = voiceToEdit.sampleText || "";
+      document.getElementById("designVoiceGender").value = voiceToEdit.gender || "Femenino";
+      document.getElementById("designVoiceAge").value = voiceToEdit.age || "Adulto";
+      document.getElementById("designDspProfile").value = voiceToEdit.dspProfile || "natural";
+      const hz = parseHz(voiceToEdit.pitch);
+      const pct = parsePct(voiceToEdit.rate);
+      document.getElementById("designPitchRange").value = hz;
+      document.getElementById("designRateRange").value = pct;
+      document.getElementById("designPitchLabel").textContent = `${hz >= 0 ? "+" : ""}${hz}Hz`;
+      document.getElementById("designRateLabel").textContent = `${pct >= 0 ? "+" : ""}${pct}%`;
+
+      const vaultRec = await getReferenceAudioFromVault(voiceToEdit.id);
+      if (vaultRec && vaultRec.blob) {
+        const refUrl = URL.createObjectURL(vaultRec.blob);
+        state.pendingClone = {
+          wavBlob: vaultRec.blob,
+          filename: vaultRec.filename,
+          durationSec: vaultRec.durationSec,
+          acousticProfile: vaultRec.acousticProfile || voiceToEdit.acousticProfile,
+          clonedVoiceId: voiceToEdit.cloned_voice_id || null,
+          refUrl
+        };
+        document.getElementById("cloneReferencePreviewBox").classList.remove("hidden");
+        document.getElementById("cloneRefFileLabel").textContent = `✓ Referencia guardada: ${vaultRec.filename} (${vaultRec.durationSec}s)`;
+        document.getElementById("cloneRefAudioPlayer").src = refUrl;
+      }
+    } else {
+      document.getElementById("designVoiceName").value = "";
+      document.getElementById("designVoiceSubtitle").value = "";
+      document.getElementById("cloneRefTranscriptInput").value = "";
+      state.pendingClone = null;
+      document.getElementById("cloneReferencePreviewBox").classList.add("hidden");
+    }
+
+    designerModal.classList.remove("hidden");
+  }
+
+  document.getElementById("btnOpenVoiceDesigner").addEventListener("click", () => openVoiceClonerModal("clone"));
+  document.getElementById("btnOpenDesignerTop").addEventListener("click", () => openVoiceClonerModal("clone"));
+  document.getElementById("btnShortcutClone").addEventListener("click", () => openVoiceClonerModal("clone"));
+  document.getElementById("btnShortcutDesign").addEventListener("click", () => openVoiceClonerModal("design"));
+
+  document.getElementById("btnCloseDesignerModal").addEventListener("click", async () => {
+    if (state.liveRecorder && state.liveRecorder.isRecording) {
+      await state.liveRecorder.stop();
+    }
     designerModal.classList.add("hidden");
   });
 
+  // Mode A / Mode B tabs
+  document.querySelectorAll(".cloner-mode-tab").forEach(tab => {
+    tab.addEventListener("click", () => switchDesignerMode(tab.getAttribute("data-designer-mode")));
+  });
+
+  // Drag & Drop + File Picker for Mode A
+  const dropZone = document.getElementById("cloneDropZone");
+  const cloneFileInput = document.getElementById("cloneAudioFileInput");
+  document.getElementById("btnPickCloneFile").addEventListener("click", e => {
+    e.stopPropagation();
+    cloneFileInput.value = "";
+    cloneFileInput.click();
+  });
+  dropZone.addEventListener("click", () => {
+    cloneFileInput.value = "";
+    cloneFileInput.click();
+  });
+  dropZone.addEventListener("dragover", e => {
+    e.preventDefault();
+    dropZone.classList.add("dragover");
+  });
+  dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
+  dropZone.addEventListener("drop", async e => {
+    e.preventDefault();
+    dropZone.classList.remove("dragover");
+    const file = e.dataTransfer?.files?.[0];
+    if (file) await processCloneReferenceFile(file, file.name);
+  });
+  cloneFileInput.addEventListener("change", async e => {
+    const file = e.target.files?.[0];
+    if (file) await processCloneReferenceFile(file, file.name);
+  });
+
+  document.getElementById("btnClearCloneAudio").addEventListener("click", () => {
+    state.pendingClone = null;
+    document.getElementById("cloneReferencePreviewBox").classList.add("hidden");
+    document.getElementById("cloneRefAudioPlayer").src = "";
+    document.getElementById("acousticProfileReadout").innerHTML = "";
+  });
+
+  // Live Microphone Recorder in Mode A
+  const btnStartMic = document.getElementById("btnStartMicRecord");
+  const btnStopMic = document.getElementById("btnStopMicRecord");
+  const micHint = document.getElementById("micStatusHint");
+
+  btnStartMic.addEventListener("click", async () => {
+    try {
+      state.liveRecorder = new LiveVoiceRecorder(
+        document.getElementById("micWaveformCanvas"),
+        document.getElementById("micRecordTimer")
+      );
+      await state.liveRecorder.start();
+      btnStartMic.classList.add("hidden");
+      btnStopMic.classList.remove("hidden");
+      micHint.textContent = "Grabando voz real... habla claro durante 5 a 20 segundos.";
+    } catch (err) {
+      showToast(`Error de micrófono: ${err.message}`);
+    }
+  });
+
+  btnStopMic.addEventListener("click", async () => {
+    if (!state.liveRecorder) return;
+    const rawBlob = await state.liveRecorder.stop();
+    btnStopMic.classList.add("hidden");
+    btnStartMic.classList.remove("hidden");
+    micHint.textContent = "Grabación lista y analizada ✓";
+    if (rawBlob) {
+      await processCloneReferenceFile(rawBlob, `grabacion_mic_${Date.now()}.webm`);
+    }
+  });
+
+  // Mode B Parametric Controls
   document.getElementById("designVoiceAge").addEventListener("change", e => {
     const age = e.target.value;
     const pSlider = document.getElementById("designPitchRange");
@@ -1832,9 +2681,9 @@ document.addEventListener("DOMContentLoaded", () => {
       rSlider.value = 5;
       dspSel.value = "teen";
     } else if (age === "Mayor") {
-      pSlider.value = -20;
-      rSlider.value = -10;
-      dspSel.value = "elder";
+      pSlider.value = -10;
+      rSlider.value = -9;
+      dspSel.value = "warm_elder";
     } else {
       pSlider.value = 0;
       rSlider.value = 0;
@@ -1854,68 +2703,7 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("designRateLabel").textContent = `${v >= 0 ? "+" : ""}${v}%`;
   });
 
-  document.getElementById("btnTestDesignedVoice").addEventListener("click", () => {
-    const p = parseInt(document.getElementById("designPitchRange").value, 10);
-    const r = parseInt(document.getElementById("designRateRange").value, 10);
-    previewVoice(
-      {
-        id: "temp-design",
-        name: document.getElementById("designVoiceName").value || "Voz Diseñada",
-        gender: document.getElementById("designVoiceGender").value,
-        age: document.getElementById("designVoiceAge").value,
-        language: "es",
-        locale: "es-ES",
-        pitch: `${p >= 0 ? "+" : ""}${p}Hz`,
-        rate: `${r >= 0 ? "+" : ""}${r}%`,
-        dspProfile: document.getElementById("designDspProfile").value,
-        sampleText: document.getElementById("designSampleText").value
-      },
-      true
-    );
-  });
-
-  document.getElementById("btnSaveDesignedVoice").addEventListener("click", async () => {
-    const name = document.getElementById("designVoiceName").value.trim() || "Mi Voz Personalizada";
-    const subtitle = document.getElementById("designVoiceSubtitle").value.trim();
-    const gender = document.getElementById("designVoiceGender").value;
-    const age = document.getElementById("designVoiceAge").value;
-    const dspProfile = document.getElementById("designDspProfile").value;
-    const p = parseInt(document.getElementById("designPitchRange").value, 10);
-    const r = parseInt(document.getElementById("designRateRange").value, 10);
-    const sampleText = document.getElementById("designSampleText").value.trim();
-
-    const newVoice = {
-      id: `custom-${Date.now()}`,
-      noizVoiceId: null,
-      name,
-      displayNameClean: name,
-      subtitle: subtitle || `Voz personalizada · ${age} · ${gender}`,
-      shortName: document.getElementById("designBaseVoiceSelect").value || "es_ES-sharvard-medium",
-      language: "es",
-      locale: "es-ES",
-      country: "Personalizada",
-      flag: "✨",
-      gender,
-      age,
-      styles: ["Cálido"],
-      category: "custom",
-      avatar: "https://noiz.ai/resource/img/tts/voice_clone_poster_1.jpg",
-      realAudioUrl: null,
-      pitch: `${p >= 0 ? "+" : ""}${p}Hz`,
-      rate: `${r >= 0 ? "+" : ""}${r}%`,
-      dspProfile,
-      plays: "1",
-      likes: 1,
-      isCustom: true,
-      sampleText: sampleText || `Hola, soy ${name}, tu nueva voz personalizada.`
-    };
-
-    state.voices.unshift(newVoice);
-    state.customVoices.unshift(newVoice);
-    await syncToFirestore();
-    designerModal.classList.add("hidden");
-    selectActiveVoice(newVoice, false);
-    renderVoiceModal();
-    showToast(`¡Voz "${newVoice.name}" guardada en "Mi voz" (Navegador + Firebase)!`);
-  });
+  // Working "▶ Probar voz diseñada / clonada" and "💾 Guardar en Mi voz"
+  document.getElementById("btnTestDesignedVoice").addEventListener("click", testDesignedOrClonedVoiceInModal);
+  document.getElementById("btnSaveDesignedVoice").addEventListener("click", saveDesignedOrClonedVoice);
 });

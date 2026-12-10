@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=3.2" />
 </head>
 <body>
   <div class="app-shell">
@@ -138,7 +138,7 @@
                 <button class="quick-age-btn" data-quick-age="Adulto" data-quick-gender="Femenino">👩‍💼 Adulta F (30)</button>
                 <button class="quick-age-btn" data-quick-age="Adulto" data-quick-gender="Masculino">👨‍💼 Adulto M (64)</button>
                 <button class="quick-age-btn" data-quick-age="Mayor" data-quick-gender="Femenino">👵 Mayor / Abuela (9)</button>
-                <button class="quick-age-btn" data-quick-age="Mayor" data-quick-gender="Masculino">👴 Mayor / Abuelo (11)</button>
+                <button class="quick-age-btn" data-quick-age="Mayor" data-quick-gender="Masculino">👴 Mayor / Don Rafael (12)</button>
               </div>
             </div>
 
@@ -186,12 +186,12 @@
             <div class="script-templates-bar">
               <span class="templates-label">🪄 Guiones Profesionales:</span>
               <button class="template-chip" data-template="coco" style="background:rgba(236,72,153,0.18); color:#fbcfe8; border-color:rgba(236,72,153,0.4); font-weight:700;">🙏 Oración / Liturgia (Voz Coco)</button>
+              <button class="template-chip" data-template="don-rafael" style="background:rgba(245,158,11,0.18); color:#fde68a; border-color:rgba(245,158,11,0.42); font-weight:700;">👴 Don Rafael · Voz Sabia y Cálida (Mayor)</button>
               <button class="template-chip" data-template="podcast">🎙️ Apertura de Podcast (Isabela)</button>
               <button class="template-chip" data-template="kids">🎈 Cuento Infantil (Niño/Niña)</button>
               <button class="template-chip" data-template="teen">⚡ TikTok / Streamer (Adolescente)</button>
-              <button class="template-chip" data-template="elder">🕰️ Sabiduría del Abuelo (Mayor)</button>
               <button class="template-chip" data-template="horror">👻 El Señor del Terror (Suspenso)</button>
-              <button class="template-chip" data-template="dialogue">🎬 Diálogo Multi-Voz (Abuelo + Niña + Narrador)</button>
+              <button class="template-chip" data-template="dialogue">🎬 Diálogo Multi-Voz (Don Rafael + Niña + Narrador)</button>
             </div>
 
             <!-- PRIMARY SPEAKER BLOCK + ADDITIONAL DIALOGUE BLOCKS -->
@@ -207,6 +207,7 @@
                         <span id="currentVoiceIdBadge" class="voice-id-code">ID: c0750aac</span>
                         <span id="currentVoiceAgeBadge" class="badge-pill age-badge">Mayor</span>
                         <span id="currentVoiceGenderBadge" class="badge-pill gender-badge">Femenino</span>
+                        <span id="activeCloneStatusBadge" class="clone-mode-badge mode-offline">Modo Offline DSP</span>
                       </div>
                       <span id="currentVoiceSubtitle" class="speaker-pill-sub">Voz femenina serena, cálida y devota · Liturgia, Oración y Narración</span>
                     </div>
@@ -214,10 +215,13 @@
                   </div>
 
                   <div class="speaker-block-tools">
-                    <button type="button" class="btn-block-tool real-sample" id="btnPreviewOriginalNoiz" title="Escuchar la grabación original real de Coco en Noiz.ai">
-                      🔊 Muestra Original Coco (Noiz.ai)
+                    <button type="button" class="btn-block-tool real-sample" id="btnPreviewOriginalNoiz" title="Escuchar la grabación original o de referencia de esta voz">
+                      🔊 Muestra Original
                     </button>
-                    <button type="button" class="btn-block-tool" id="btnPreviewCurrentVoice" title="Sintetizar frase de prueba con el motor">
+                    <button type="button" class="btn-block-tool attach-ref" id="btnAttachRefActiveVoice" title="Cargar o cambiar una grabación real (.mp3/.wav) como timbre maestro de esta voz">
+                      📎 Cargar/Cambiar audio de referencia
+                    </button>
+                    <button type="button" class="btn-block-tool" id="btnPreviewCurrentVoice" title="Sintetizar frase de prueba con el motor activo">
                       ▶ Probar Síntesis
                     </button>
                     <button type="button" class="btn-block-tool" id="btnDictateMic" title="Dictar texto con tu micrófono (Speech-to-Text)">
@@ -364,12 +368,28 @@
 
               <!-- Synthesis Engine Mode -->
               <div class="inspector-section">
-                <label class="inspector-label" for="engineModeSelect">Motor de Síntesis</label>
+                <label class="inspector-label" for="engineModeSelect">Motor de Síntesis y Clonación</label>
                 <select id="engineModeSelect" class="studio-select">
-                  <option value="browser-onnx" selected>🧠 Neuronal Autónomo en Navegador (100% Sin Servidor · WAV)</option>
+                  <option value="auto-clone" selected>🧬 Automático Inteligente (Clon Real si disponible / Neuronal Offline)</option>
+                  <option value="browser-onnx">🧠 Neuronal Autónomo en Navegador (Modo Offline DSP · WAV)</option>
+                  <option value="custom-zeroshot">⚡ Motor Zero-Shot Propio (F5-TTS / XTTS / Fish-Speech)</option>
+                  <option value="noiz-cloud">☁️ Noiz.ai Cloud API v3 (Clon Real con API Key)</option>
                   <option value="browser-instant">🗣️ Voz Instantánea del Navegador (Edge Natural / Windows)</option>
-                  <option value="local-proxy">💻 Servidor Node Local Opcional (solo si iniciaste puerto 3000)</option>
+                  <option value="local-proxy">💻 Servidor Node Local Opcional (puerto 3000)</option>
                 </select>
+              </div>
+
+              <!-- Custom Zero-Shot Cloning Endpoint (F5-TTS / XTTS-v2 / Fish-Speech / Gradio) -->
+              <div class="inspector-section custom-endpoint-box">
+                <div class="control-label-row">
+                  <label for="customCloneEndpointInput">🔗 URL de Motor de Clonación Propio (F5-TTS / XTTS Local o Cloud)</label>
+                  <span id="customEndpointBadge" class="endpoint-status-pill">Opcional</span>
+                </div>
+                <div class="endpoint-input-row">
+                  <input type="text" id="customCloneEndpointInput" class="studio-input-sm" placeholder="Ej. http://localhost:7860 o https://tu-space.hf.space/api/predict" />
+                  <button type="button" id="btnSaveCustomEndpoint" class="btn-save-mini" title="Guardar URL de motor Zero-Shot">Guardar</button>
+                </div>
+                <span class="endpoint-hint">Envía <code>{ ref_audio_base64, ref_text, target_text, speed }</code> y recibe <code>.wav</code> clonado en alta fidelidad sin créditos pagos.</span>
               </div>
 
               <!-- Emotional Intensity Slider -->
@@ -419,11 +439,12 @@
                 <label class="inspector-label" for="dspProfileSelect">Filtro Acústico y Timbre DSP</label>
                 <select id="dspProfileSelect" class="studio-select">
                   <option value="natural">🎙️ Studio (Estudio Original)</option>
+                  <option value="warm_elder">👴 Señor Mayor Cálido (Resonancia Pectoral Realista)</option>
                   <option value="child">🎈 Timbre Infantil (Niño / Niña)</option>
                   <option value="teen">⚡ Juvenil / Adolescente Brillante</option>
                   <option value="warm">🔥 Cálido / Podcast Íntimo</option>
                   <option value="broadcast">📻 Radio / Locutor Profundo</option>
-                  <option value="elder">🕰️ Persona Mayor / Abuelo(a)</option>
+                  <option value="elder">🕰️ Persona Mayor / Abuelo(a) Clásico</option>
                   <option value="horror">👻 Hall / Terror con Reverberación</option>
                   <option value="telephone">📞 Efecto Teléfono</option>
                 </select>
@@ -521,8 +542,8 @@
               </div>
               <div class="pack-card">
                 <div class="pack-icon">👵👴</div>
-                <h4>Pack Voces de Mayores / Abuelos (20 voces)</h4>
-                <p>Incluye Coco, Don Carlos la Voz Porteña, La Abuela (Elena), El Abuelo Entusiasta, Santa Claus, El Señor del Terror y más.</p>
+                <h4>Pack Voces de Mayores / Abuelos (21 voces)</h4>
+                <p>Incluye Don Rafael · Voz Sabia y Cálida, Coco, Don Carlos la Voz Porteña, La Abuela (Elena), El Abuelo Entusiasta, Santa Claus y más.</p>
                 <button class="btn-download-pack-batch" data-pack-age="Mayor">⬇ Descargar Pack Mayores</button>
               </div>
             </div>
@@ -725,91 +746,185 @@
   </div>
 
   <!-- ========================================================================= -->
-  <!-- MODAL CLONAR O DISEÑAR UNA VOZ                                            -->
+  <!-- MODAL CLONAR O DISEÑAR UNA VOZ (MODO A: ZERO-SHOT REAL / MODO B: DISEÑO)  -->
   <!-- ========================================================================= -->
   <div id="voiceDesignerModal" class="noiz-modal-backdrop hidden">
-    <div class="noiz-modal-dialog designer-dialog">
+    <div class="noiz-modal-dialog cloner-modal-dialog">
       <div class="noiz-modal-header">
-        <h2>🧬 ✨ Clonar o diseñar una nueva voz</h2>
+        <div class="modal-header-left">
+          <h2>🧬 ✨ Clonar o diseñar una nueva voz</h2>
+          <span id="clonerModeStatusBadge" class="clone-mode-badge mode-offline">Modo Offline DSP</span>
+        </div>
         <button id="btnCloseDesignerModal" class="noiz-close-btn">✕</button>
       </div>
-      <div class="designer-body">
-        <p class="designer-intro">Crea una voz a medida combinando cualquier timbre base con edad (Niño, Adolescente, Joven, Adulto o Mayor), género y modulación acústica. Se guardará en tu cuenta de Firebase (<strong>dbaeztts</strong>) y en tu disco local.</p>
 
+      <!-- Mode Switcher Tabs: Modo A (Clon Real) vs Modo B (Diseño Paramétrico) -->
+      <div class="cloner-mode-tabs">
+        <button type="button" class="cloner-mode-tab active" data-designer-mode="clone">
+          🧬 Modo A: Clonar desde Voz Real (Audio / Micrófono)
+        </button>
+        <button type="button" class="cloner-mode-tab" data-designer-mode="design">
+          🎛️ Modo B: Diseñar Voz Paramétrica (Edad / Género / DSP)
+        </button>
+      </div>
+
+      <div class="designer-body cloner-body-scroll">
+        <!-- Common Name & Description -->
         <div class="designer-form-grid">
           <div class="form-field">
             <label>Nombre de tu nueva voz</label>
-            <input type="text" id="designVoiceName" placeholder="Ej. Abuelo Cuentacuentos, Niña Estelar..." />
+            <input type="text" id="designVoiceName" placeholder="Ej. Voz de Papá, Don Rafael Real, Mi Clon..." />
           </div>
-
           <div class="form-field">
             <label>Descripción / Estilo</label>
-            <input type="text" id="designVoiceSubtitle" placeholder="Ej. Voz cálida para audiolibros..." />
-          </div>
-
-          <div class="form-field">
-            <label>Género</label>
-            <select id="designVoiceGender" class="studio-select">
-              <option value="Femenino">Femenino (Mujer / Niña)</option>
-              <option value="Masculino">Masculino (Hombre / Niño)</option>
-            </select>
-          </div>
-
-          <div class="form-field">
-            <label>Grupo de Edad</label>
-            <select id="designVoiceAge" class="studio-select">
-              <option value="Niño">🎈 Niño / Infantil</option>
-              <option value="Adolescente">⚡ Adolescente</option>
-              <option value="Joven">✨ Joven</option>
-              <option value="Adulto" selected>🎙️ Adulto</option>
-              <option value="Mayor">🕰️ Mayor / Anciano</option>
-            </select>
-          </div>
-
-          <div class="form-field">
-            <label>Locutor Neuronal Base (56 Timbres Distintos)</label>
-            <select id="designBaseVoiceSelect" class="studio-select"></select>
-          </div>
-
-          <div class="form-field">
-            <label>Perfil Acústico DSP</label>
-            <select id="designDspProfile" class="studio-select">
-              <option value="natural">Studio Natural</option>
-              <option value="child">Infantil (Niño/Niña)</option>
-              <option value="teen">Adolescente Brillante</option>
-              <option value="warm">Cálido / Podcast</option>
-              <option value="elder">Mayor / Anciano</option>
-              <option value="horror">Profundo / Terror</option>
-            </select>
-          </div>
-
-          <div class="form-field">
-            <label>Ajuste de Tono (Pitch): <span id="designPitchLabel">+0Hz</span></label>
-            <input type="range" id="designPitchRange" min="-40" max="50" value="0" />
-          </div>
-
-          <div class="form-field">
-            <label>Ajuste de Velocidad (Rate): <span id="designRateLabel">+0%</span></label>
-            <input type="range" id="designRateRange" min="-30" max="40" value="0" />
+            <input type="text" id="designVoiceSubtitle" placeholder="Ej. Clonación real de voz cálida para relatos..." />
           </div>
         </div>
 
+        <!-- ==================== MODO A: ZERO-SHOT REAL CLONING ==================== -->
+        <div id="clonerPaneReal" class="cloner-mode-pane active">
+          <p class="designer-intro">
+            Sube una grabación limpia (<strong>5 a 30 segundos</strong>) o graba con tu micrófono. Si tienes configurada tu <strong>API Key de Noiz.ai</strong> o una <strong>URL de Motor Propio (F5-TTS / XTTS)</strong>, se clonará el timbre idéntico al original; si estás sin API/servidor, el analizador acústico Web Audio extraerá automáticamente tu <code>F0</code>, formantes y cadencia para <strong>Modo Offline DSP</strong>.
+          </p>
+
+          <!-- Drag & Drop Upload + Live Mic Recorder Grid -->
+          <div class="clone-capture-grid">
+            <!-- 1. Drag & Drop File Upload -->
+            <div id="cloneDropZone" class="clone-dropzone">
+              <input type="file" id="cloneAudioFileInput" accept=".mp3,.wav,.m4a,.ogg,.webm,audio/*" class="hidden" />
+              <div class="dropzone-icon">🎙️📂</div>
+              <strong id="cloneDropZoneTitle">Arrastra tu audio aquí o haz clic para elegir</strong>
+              <span class="dropzone-sub">Formatos: .MP3, .WAV, .M4A, .OGG, .WEBM · Recomendado: 5–30 s sin ruido</span>
+              <button type="button" id="btnPickCloneFile" class="btn-ghost-sm" style="margin-top:6px;">Seleccionar archivo de audio</button>
+            </div>
+
+            <!-- 2. Live Microphone Recorder -->
+            <div class="clone-mic-card">
+              <div class="mic-card-top">
+                <strong>🔴 Grabar desde Micrófono</strong>
+                <span id="micRecordTimer" class="mic-timer">00:00</span>
+              </div>
+              <canvas id="micWaveformCanvas" width="280" height="58" class="mic-waveform-canvas"></canvas>
+              <div class="mic-controls-row">
+                <button type="button" id="btnStartMicRecord" class="btn-mic-record">● Grabar</button>
+                <button type="button" id="btnStopMicRecord" class="btn-mic-stop hidden">■ Detener</button>
+                <span id="micStatusHint" class="mic-hint-text">Lee una frase natural (8–15s)</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Reference Audio Preview & Automatic Acoustic Profile Readout -->
+          <div id="cloneReferencePreviewBox" class="clone-ref-preview hidden">
+            <div class="clone-ref-header">
+              <strong id="cloneRefFileLabel">✓ Audio de referencia cargado</strong>
+              <button type="button" id="btnClearCloneAudio" class="btn-ghost-sm" style="color:#fca5a5;">✕ Quitar audio</button>
+            </div>
+            <audio id="cloneRefAudioPlayer" controls class="clone-ref-audio"></audio>
+            <div id="acousticProfileReadout" class="acoustic-profile-grid"></div>
+          </div>
+
+          <!-- Optional Exact Reference Transcript (Crucial for F5-TTS / XTTS / Noiz) -->
+          <div class="form-field full-width">
+            <label for="cloneRefTranscriptInput">📝 Transcripción exacta del audio de referencia (Opcional — mejora la fidelidad en F5-TTS / XTTS / Noiz)</label>
+            <textarea id="cloneRefTranscriptInput" rows="2" class="import-textarea" placeholder="Escribe exactamente lo que dice la persona en la grabación de referencia..."></textarea>
+          </div>
+
+          <!-- Noiz API / Custom Endpoint Clone Options -->
+          <div class="clone-engine-hint-row">
+            <label class="toggle-row">
+              <input type="checkbox" id="chkUploadToNoizCloud" checked />
+              <span>Si hay API Key de Noiz.ai, subir y crear <code>voice_id</code> clonado en Noiz Cloud (<code>Natural Fidelity-v3</code> + <code>similarity_enh</code>)</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- ==================== MODO B: PARAMETRIC VOICE DESIGN ==================== -->
+        <div id="clonerPaneParametric" class="cloner-mode-pane hidden">
+          <p class="designer-intro">Crea una voz paramétrica combinando un locutor neuronal base con edad, género, tono, velocidad y perfil acústico DSP.</p>
+
+          <div class="designer-form-grid">
+            <div class="form-field">
+              <label>Género</label>
+              <select id="designVoiceGender" class="studio-select">
+                <option value="Femenino">Femenino (Mujer / Niña)</option>
+                <option value="Masculino">Masculino (Hombre / Niño)</option>
+              </select>
+            </div>
+
+            <div class="form-field">
+              <label>Grupo de Edad</label>
+              <select id="designVoiceAge" class="studio-select">
+                <option value="Niño">🎈 Niño / Infantil</option>
+                <option value="Adolescente">⚡ Adolescente</option>
+                <option value="Joven">✨ Joven</option>
+                <option value="Adulto" selected>🎙️ Adulto</option>
+                <option value="Mayor">🕰️ Mayor / Anciano</option>
+              </select>
+            </div>
+
+            <div class="form-field">
+              <label>Locutor Neuronal Base (Modelos Piper ONNX)</label>
+              <select id="designBaseVoiceSelect" class="studio-select"></select>
+            </div>
+
+            <div class="form-field">
+              <label>Perfil Acústico DSP</label>
+              <select id="designDspProfile" class="studio-select">
+                <option value="natural">Studio Natural</option>
+                <option value="warm_elder">👴 Señor Mayor Cálido (Resonancia Pectoral)</option>
+                <option value="child">🎈 Infantil (Niño/Niña)</option>
+                <option value="teen">⚡ Adolescente Brillante</option>
+                <option value="warm">🔥 Cálido / Podcast</option>
+                <option value="elder">🕰️ Mayor / Anciano Clásico</option>
+                <option value="horror">👻 Profundo / Terror</option>
+              </select>
+            </div>
+
+            <div class="form-field">
+              <label>Ajuste de Tono (Pitch): <span id="designPitchLabel">+0Hz</span></label>
+              <input type="range" id="designPitchRange" min="-40" max="50" value="0" />
+            </div>
+
+            <div class="form-field">
+              <label>Ajuste de Velocidad (Rate): <span id="designRateLabel">+0%</span></label>
+              <input type="range" id="designRateRange" min="-30" max="40" value="0" />
+            </div>
+          </div>
+        </div>
+
+        <!-- Sample Test Sentence & Inline Preview Player -->
         <div class="form-field full-width">
-          <label>Frase de muestra para probar tu voz</label>
-          <input type="text" id="designSampleText" value="Hola, esta es mi nueva voz personalizada creada en Noiz Studio Pro." />
+          <label for="designSampleText">🗣️ Frase de prueba para escuchar la voz clonada/diseñada antes de guardar</label>
+          <input type="text" id="designSampleText" value="Hola, esta es una prueba real de mi voz clonada en Noiz AI Studio V3 Pro. Escucha la naturalidad y el timbre." />
+        </div>
+
+        <!-- Inline Cloner Test Status + Preview Player -->
+        <div id="designerTestOutputBox" class="designer-test-output hidden">
+          <div class="designer-test-top">
+            <span id="designerTestStatusText" class="result-badge-ready">✓ Prueba lista</span>
+            <a id="btnDownloadDesignedTestWav" href="#" download="prueba_voz_clonada.wav" class="btn-ghost-sm" style="text-decoration:none;">⬇ Descargar prueba WAV</a>
+          </div>
+          <audio id="designerTestAudioPlayer" controls class="clone-ref-audio"></audio>
         </div>
 
         <div class="designer-actions">
-          <button id="btnTestDesignedVoice" type="button" class="btn-secondary-action">▶ Probar voz diseñada</button>
-          <button id="btnSaveDesignedVoice" type="button" class="btn-speak-it">💾 Guardar en "Mi voz" (Local + Firebase)</button>
+          <button id="btnTestDesignedVoice" type="button" class="btn-secondary-action" style="flex:1;">
+            ▶ Probar voz diseñada / clonada
+          </button>
+          <button id="btnSaveDesignedVoice" type="button" class="btn-speak-it" style="flex:1; justify-content:center;">
+            💾 Guardar en "Mi voz" (IndexedDB + Firebase)
+          </button>
         </div>
       </div>
     </div>
   </div>
 
+  <!-- Global Hidden Input for "📎 Cargar/Cambiar audio de referencia" on ANY voice -->
+  <input type="file" id="attachRefAudioInput" accept=".mp3,.wav,.m4a,.ogg,.webm,audio/*" class="hidden" />
+
   <!-- Toast Notification -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="/app.js"></script>
+  <script type="module" src="./app.js?v=3.2"></script>
 </body>
 </html>

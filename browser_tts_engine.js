@@ -125,6 +125,21 @@ export function resolvePiperVoiceSpec(voice) {
     return { modelId: "es_ES-sharvard-medium", speakerId: 1 };
   }
 
+  // Explicit Piper model override (e.g. custom cloned/designed voices or Don Rafael)
+  if (voice.piperModelId && PIPER_MODELS[voice.piperModelId]) {
+    return {
+      modelId: voice.piperModelId,
+      speakerId: typeof voice.piperSpeakerId === "number" ? voice.piperSpeakerId : 0
+    };
+  }
+  if (voice.shortName && PIPER_MODELS[voice.shortName]) {
+    const isFem = (voice.gender || "Femenino") === "Femenino";
+    return {
+      modelId: voice.shortName,
+      speakerId: voice.shortName === "es_ES-sharvard-medium" && isFem ? 1 : 0
+    };
+  }
+
   const lang = (voice.language || "es").toLowerCase();
   const isFemale = (voice.gender || "Femenino") === "Femenino";
   const locale = (voice.locale || voice.shortName || "es-ES").toLowerCase();
@@ -142,6 +157,9 @@ export function resolvePiperVoiceSpec(voice) {
   }
 
   // Specific iconic voices mapping for maximum variety & accuracy
+  if (voice.id === "don-rafael-mayor" || name.includes("don rafael")) {
+    return { modelId: "es_ES-davefx-medium", speakerId: 0 }; // Rich warm senior male timbre
+  }
   if (voice.noizVoiceId === "c0750aac" || name === "coco") {
     return { modelId: "es_ES-sharvard-medium", speakerId: 1 }; // Warm Spanish Female
   }
@@ -406,6 +424,7 @@ export async function synthesizeInBrowser({
   ratePct = 0,
   dspProfile = "natural",
   emotionalIntensity = 0.8,
+  acousticProfile = null,
   onProgress
 }) {
   const cleanText = preprocessExpressiveText(text);
@@ -469,7 +488,13 @@ export async function synthesizeInBrowser({
   }
 
   // Process through Web Audio OfflineAudioContext for pitch/formant shift + DSP filtering
-  const renderedBuffer = await applyAcousticDsp(mergedPcm, sampleRate, pitchFactor, dspProfile);
+  const renderedBuffer = await applyAcousticDsp(
+    mergedPcm,
+    sampleRate,
+    pitchFactor,
+    dspProfile,
+    acousticProfile || (voice && voice.acousticProfile) || null
+  );
   const wavBlob = audioBufferToWavBlob(renderedBuffer);
 
   return {
@@ -528,7 +553,7 @@ export async function synthesizeDialogueInBrowser(blocks, onBlockProgress) {
   };
 }
 
-async function applyAcousticDsp(pcmFloat32, sampleRate, pitchFactor, dspProfile) {
+async function applyAcousticDsp(pcmFloat32, sampleRate, pitchFactor, dspProfile, acousticProfile = null) {
   const outLength = Math.max(1024, Math.ceil(pcmFloat32.length / pitchFactor) + (dspProfile === "horror" ? Math.floor(sampleRate * 0.6) : 0));
   const offlineCtx = new OfflineAudioContext(1, outLength, sampleRate);
 
@@ -539,7 +564,7 @@ async function applyAcousticDsp(pcmFloat32, sampleRate, pitchFactor, dspProfile)
   source.buffer = inputBuffer;
   source.playbackRate.value = pitchFactor;
 
-  // Master compressor to make voice sound broadcast-ready & loud
+  // Master compressor to make voice sound broadcast-ready & clear
   const compressor = offlineCtx.createDynamicsCompressor();
   compressor.threshold.value = -16;
   compressor.knee.value = 18;
@@ -547,54 +572,96 @@ async function applyAcousticDsp(pcmFloat32, sampleRate, pitchFactor, dspProfile)
   compressor.attack.value = 0.005;
   compressor.release.value = 0.15;
 
-  const eq = offlineCtx.createBiquadFilter();
-  if (dspProfile === "child") {
-    eq.type = "peaking";
-    eq.frequency.value = 2600;
-    eq.Q.value = 1.2;
-    eq.gain.value = 5.5;
-  } else if (dspProfile === "teen") {
-    eq.type = "highshelf";
-    eq.frequency.value = 3000;
-    eq.gain.value = 4.0;
-  } else if (dspProfile === "elder") {
-    eq.type = "lowshelf";
-    eq.frequency.value = 260;
-    eq.gain.value = 4.5;
-  } else if (dspProfile === "warm") {
-    eq.type = "lowshelf";
-    eq.frequency.value = 200;
-    eq.gain.value = 3.5;
-  } else if (dspProfile === "broadcast") {
-    eq.type = "lowshelf";
-    eq.frequency.value = 160;
-    eq.gain.value = 6.0;
-  } else if (dspProfile === "telephone") {
-    eq.type = "bandpass";
-    eq.frequency.value = 1250;
-    eq.Q.value = 2.2;
-  } else if (dspProfile === "horror") {
-    eq.type = "lowpass";
-    eq.frequency.value = 1900;
+  let lastNode = source;
+
+  // Specialized multi-band chain for Warm Senior Male ("Don Rafael" / 65-75 y/o chest resonance)
+  if (dspProfile === "warm_elder") {
+    const chestResonance = offlineCtx.createBiquadFilter();
+    chestResonance.type = "lowshelf";
+    chestResonance.frequency.value = 165;
+    chestResonance.gain.value = 5.2;
+
+    const dictionClarity = offlineCtx.createBiquadFilter();
+    dictionClarity.type = "peaking";
+    dictionClarity.frequency.value = 2150;
+    dictionClarity.Q.value = 1.1;
+    dictionClarity.gain.value = 2.6;
+
+    const silkyWarmth = offlineCtx.createBiquadFilter();
+    silkyWarmth.type = "lowpass";
+    silkyWarmth.frequency.value = 6400;
+
+    lastNode.connect(chestResonance);
+    chestResonance.connect(dictionClarity);
+    dictionClarity.connect(silkyWarmth);
+    lastNode = silkyWarmth;
   } else {
-    eq.type = "allpass";
+    const eq = offlineCtx.createBiquadFilter();
+    if (dspProfile === "child") {
+      eq.type = "peaking";
+      eq.frequency.value = 2600;
+      eq.Q.value = 1.2;
+      eq.gain.value = 5.5;
+    } else if (dspProfile === "teen") {
+      eq.type = "highshelf";
+      eq.frequency.value = 3000;
+      eq.gain.value = 4.0;
+    } else if (dspProfile === "elder") {
+      eq.type = "lowshelf";
+      eq.frequency.value = 230;
+      eq.gain.value = 4.5;
+    } else if (dspProfile === "warm") {
+      eq.type = "lowshelf";
+      eq.frequency.value = 200;
+      eq.gain.value = 3.5;
+    } else if (dspProfile === "broadcast") {
+      eq.type = "lowshelf";
+      eq.frequency.value = 160;
+      eq.gain.value = 6.0;
+    } else if (dspProfile === "telephone") {
+      eq.type = "bandpass";
+      eq.frequency.value = 1250;
+      eq.Q.value = 2.2;
+    } else if (dspProfile === "horror") {
+      eq.type = "lowpass";
+      eq.frequency.value = 1900;
+    } else {
+      eq.type = "allpass";
+    }
+    lastNode.connect(eq);
+    lastNode = eq;
   }
 
-  source.connect(eq);
+  // If this voice has a real measured Acoustic Profile (from uploaded/recorded reference audio), apply formant warmth + presence matching
+  if (acousticProfile && typeof acousticProfile.formantWarmthGain === "number") {
+    const profileLow = offlineCtx.createBiquadFilter();
+    profileLow.type = "lowshelf";
+    profileLow.frequency.value = 210;
+    profileLow.gain.value = Math.max(-4, Math.min(6, acousticProfile.formantWarmthGain));
+
+    const profileHigh = offlineCtx.createBiquadFilter();
+    profileHigh.type = "peaking";
+    profileHigh.frequency.value = 2500;
+    profileHigh.Q.value = 1.0;
+    profileHigh.gain.value = Math.max(-3, Math.min(5, acousticProfile.presenceGain || 1.5));
+
+    lastNode.connect(profileLow);
+    profileLow.connect(profileHigh);
+    lastNode = profileHigh;
+  }
 
   if (dspProfile === "horror") {
-    // Add spooky hall echo
     const delay = offlineCtx.createDelay();
     delay.delayTime.value = 0.14;
     const feedback = offlineCtx.createGain();
     feedback.gain.value = 0.35;
-    eq.connect(compressor);
-    eq.connect(delay);
+    lastNode.connect(compressor);
+    lastNode.connect(delay);
     delay.connect(feedback);
     feedback.connect(delay);
     delay.connect(compressor);
   } else {
-    eq.connect(compressor);
+    lastNode.connect(compressor);
   }
 
   compressor.connect(offlineCtx.destination);

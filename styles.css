@@ -2098,3 +2098,371 @@ input[type="range"] {
   font-size: 0.82rem;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
 }
+
+/* ========================================================================= */
+/* ZERO-SHOT VOICE CLONER, ACOUSTIC PROFILER & STATUS BADGES                 */
+/* ========================================================================= */
+.clone-mode-badge {
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.clone-mode-badge.mode-offline {
+  background: rgba(124, 92, 252, 0.18);
+  color: #c4b5fd;
+  border: 1px solid rgba(124, 92, 252, 0.35);
+}
+
+.clone-mode-badge.mode-active {
+  background: rgba(34, 197, 94, 0.2);
+  color: #86efac;
+  border: 1px solid rgba(34, 197, 94, 0.42);
+}
+
+.clone-mode-badge.mode-cloning {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fde68a;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  animation: pulseBadge 1.2s infinite ease-in-out;
+}
+
+@keyframes pulseBadge {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
+}
+
+.btn-block-tool.attach-ref {
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.btn-block-tool.attach-ref:hover {
+  background: rgba(56, 189, 248, 0.25);
+  color: #fff;
+}
+
+/* Custom Zero-Shot Endpoint Box in Right Inspector */
+.custom-endpoint-box {
+  background: rgba(124, 92, 252, 0.08);
+  border: 1px solid rgba(124, 92, 252, 0.24);
+  border-radius: 12px;
+  padding: 10px 11px;
+}
+
+.endpoint-status-pill {
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #9ea3b5;
+}
+
+.endpoint-status-pill.connected {
+  background: rgba(34, 197, 94, 0.22);
+  color: #86efac;
+}
+
+.endpoint-input-row {
+  display: flex;
+  gap: 6px;
+}
+
+.studio-input-sm {
+  flex: 1;
+  min-width: 0;
+  background: #101118;
+  border: 1px solid var(--border-subtle);
+  color: #fff;
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 0.76rem;
+  outline: none;
+}
+
+.studio-input-sm:focus {
+  border-color: var(--accent-purple);
+}
+
+.btn-save-mini {
+  background: var(--accent-purple);
+  color: #fff;
+  border: none;
+  padding: 7px 11px;
+  border-radius: 8px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.endpoint-hint {
+  font-size: 0.68rem;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+/* Upgraded Cloner Modal */
+.cloner-modal-dialog {
+  max-width: 780px;
+}
+
+.cloner-body-scroll {
+  overflow-y: auto;
+  max-height: calc(90vh - 130px);
+}
+
+.cloner-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 0 28px 14px;
+}
+
+.cloner-mode-tab {
+  background: #1b1d25;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.cloner-mode-tab:hover {
+  background: #232632;
+  color: #fff;
+}
+
+.cloner-mode-tab.active {
+  background: rgba(124, 92, 252, 0.2);
+  color: #fff;
+  border-color: var(--accent-purple);
+}
+
+.cloner-mode-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.clone-capture-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+@media (max-width: 700px) {
+  .clone-capture-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.clone-dropzone {
+  background: #181a22;
+  border: 1.5px dashed rgba(124, 92, 252, 0.5);
+  border-radius: 14px;
+  padding: 16px 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.clone-dropzone:hover,
+.clone-dropzone.dragover {
+  background: rgba(124, 92, 252, 0.14);
+  border-color: #a78bfa;
+}
+
+.dropzone-icon {
+  font-size: 1.55rem;
+}
+
+.clone-dropzone strong {
+  font-size: 0.84rem;
+}
+
+.dropzone-sub {
+  font-size: 0.71rem;
+  color: var(--text-secondary);
+}
+
+.clone-mic-card {
+  background: #181a22;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.mic-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.82rem;
+}
+
+.mic-timer {
+  font-family: monospace;
+  font-size: 0.82rem;
+  color: #86efac;
+  font-weight: 700;
+}
+
+.mic-waveform-canvas {
+  width: 100%;
+  height: 58px;
+  background: #0d0e13;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+}
+
+.mic-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-mic-record {
+  background: #dc2626;
+  color: #fff;
+  border: none;
+  padding: 6px 13px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-mic-stop {
+  background: #f59e0b;
+  color: #111;
+  border: none;
+  padding: 6px 13px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.mic-hint-text {
+  font-size: 0.71rem;
+  color: var(--text-secondary);
+}
+
+.clone-ref-preview {
+  background: #171922;
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  border-radius: 13px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.clone-ref-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.82rem;
+  color: #86efac;
+}
+
+.clone-ref-audio {
+  width: 100%;
+  height: 36px;
+}
+
+.acoustic-profile-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.acoustic-stat-chip {
+  background: rgba(124, 92, 252, 0.14);
+  border: 1px solid rgba(124, 92, 252, 0.28);
+  color: #ddd6fe;
+  font-size: 0.71rem;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 8px;
+}
+
+.clone-engine-hint-row {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+  padding: 9px 12px;
+  border-radius: 10px;
+}
+
+.designer-test-output {
+  background: #171922;
+  border: 1px solid rgba(124, 92, 252, 0.45);
+  border-radius: 12px;
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.designer-test-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Extra Mini Icon Buttons on Voice Cards (Attach Ref / Re-clone / Delete) */
+.btn-attach-ref-icon {
+  background: rgba(56, 189, 248, 0.15);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 0.76rem;
+}
+
+.btn-attach-ref-icon:hover {
+  background: #0284c7;
+  color: #fff;
+}
+
+.btn-delete-voice-icon {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 0.74rem;
+}
+
+.btn-delete-voice-icon:hover {
+  background: #dc2626;
+  color: #fff;
+}

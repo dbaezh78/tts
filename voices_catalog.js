@@ -486,7 +486,7 @@ function buildFullCatalog() {
             item.age = 'Mayor';
             item.styles = ['Suave', 'Cálido', 'Tranquilo'];
             item.category = 'featured';
-            item.realAudioUrl = '/voces_descargadas/coco_original_liturgia.mp3';
+            item.realAudioUrl = './voces_descargadas/coco_original_liturgia.mp3';
             item.pitch = '-5Hz';
             item.rate = '-8%';
             item.dspProfile = 'warm';
@@ -501,6 +501,43 @@ function buildFullCatalog() {
             item.category = 'recent';
           }
           catalog.push(item);
+
+          // Insert featured high-fidelity Senior Male voice ("Don Rafael · Voz Sabia y Cálida") right after Coco
+          if (pid === 'c0750aac') {
+            catalog.push({
+              id: 'don-rafael-mayor',
+              noizVoiceId: '4439e68a',
+              name: 'Don Rafael · Voz Sabia y Cálida',
+              displayNameClean: 'Don Rafael',
+              subtitle: 'Señor mayor (65-75 años) · Timbre grave natural, cálido, pausado y resonancia pectoral realista',
+              shortName: 'es-CU-ManuelNeural',
+              piperModelId: 'es_ES-davefx-medium',
+              piperSpeakerId: 0,
+              language: 'es',
+              locale: 'es-ES',
+              country: 'Hispanoamérica / España',
+              flag: '👴',
+              gender: 'Masculino',
+              age: 'Mayor',
+              styles: ['Cálido', 'Profundo', 'Tranquilo'],
+              labels: ['Español', 'Mayor', 'Abuelo', 'Señor Mayor', 'Sabio', 'Cálido', 'Audiolibro', 'Narración'],
+              scene: ['Audiolibro', 'Relato', 'Pódcast'],
+              emotion: ['Calma', 'Cálido'],
+              category: 'featured',
+              featuredImage: 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=600&auto=format&fit=crop&q=80',
+              avatar: 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=240&auto=format&fit=crop&q=80',
+              realAudioUrl: './voces_descargadas/don_rafael_mayor_muestra.mp3',
+              fallbackAudioUrl: './voces_descargadas/don_rafael_mayor_muestra.mp3',
+              pitch: '-10Hz',
+              rate: '-9%',
+              dspProfile: 'warm_elder',
+              plays: '34.8k',
+              likes: 418,
+              isRealNoiz: true,
+              voiceType: 'featured-senior',
+              sampleText: 'Siéntate un momento, hijo mío. Con el paso de los años uno aprende que la verdadera sabiduría no está en correr más rápido, sino en escuchar con el corazón y hablar con serenidad.'
+            });
+          }
         }
       });
 

@@ -120,31 +120,18 @@ let ortModule = null;
 let piperPhonemizeModule = null;
 const loadedSessions = new Map(); // modelId -> { session, config }
 
-// Map any catalog voice (Coco, Isabela, Niño, Adolescente, Adulto, Mayor, etc.) to the best Piper model + speakerId
+// Map EVERY catalog voice & category to genuinely DISTINCT Spanish Piper ONNX speakers!
 export function resolvePiperVoiceSpec(voice) {
   if (!voice) {
-    return { modelId: "es_ES-sharvard-medium", speakerId: 1 };
-  }
-
-  // Explicit Piper model override (e.g. custom cloned/designed voices or Don Rafael)
-  if (voice.piperModelId && PIPER_MODELS[voice.piperModelId]) {
-    return {
-      modelId: voice.piperModelId,
-      speakerId: typeof voice.piperSpeakerId === "number" ? voice.piperSpeakerId : 0
-    };
-  }
-  if (voice.shortName && PIPER_MODELS[voice.shortName]) {
-    const isFem = (voice.gender || "Femenino") === "Femenino";
-    return {
-      modelId: voice.shortName,
-      speakerId: voice.shortName === "es_ES-sharvard-medium" && isFem ? 1 : 0
-    };
+    return { modelId: "es_ES-davefx-medium", speakerId: 0 };
   }
 
   const lang = (voice.language || "es").toLowerCase();
   const isFemale = (voice.gender || "Femenino") === "Femenino";
+  const age = (voice.age || "Adulto").toLowerCase();
   const locale = (voice.locale || voice.shortName || "es-ES").toLowerCase();
   const name = (voice.name || "").toLowerCase();
+  const id = (voice.id || "").toLowerCase();
 
   // Non-Spanish voices
   if (lang === "en") {
@@ -157,41 +144,52 @@ export function resolvePiperVoiceSpec(voice) {
     return { modelId: "fr_FR-siwis-medium", speakerId: 0 };
   }
 
-  // Specific iconic voices mapping for maximum variety & accuracy
-  if (
-    voice.id === "fray-agustin-mayor" ||
-    name.includes("fray agust") ||
-    voice.id === "voz-biblia-don-david" ||
-    name.includes("don david")
-  ) {
-    return { modelId: "es_ES-davefx-medium", speakerId: 0 }; // Clean mature Spanish baritone
+  // Distinct iconic personas (each mapped to a DIFFERENT neural voice!)
+  if (id === "fray-agustin-mayor" || id === "custom_fray_agustin_01" || name.includes("fray agust") || id === "don-rafael-mayor" || name.includes("don rafael")) {
+    return { modelId: "es_ES-davefx-medium", speakerId: 0 }; // Barítono grave maduro (España)
   }
-  if (voice.id === "don-rafael-mayor" || name.includes("don rafael")) {
-    return { modelId: "es_ES-davefx-medium", speakerId: 0 }; // Rich warm senior male timbre
+  if (id === "custom_david_baez_01" || name.includes("david b") || id === "voz-biblia-don-david" || name.includes("don david")) {
+    return { modelId: "es_ES-sharvard-medium", speakerId: 0 }; // Masculino adulto cálido y claro (España HD)
   }
-  if (voice.noizVoiceId === "c0750aac" || name === "coco") {
-    return { modelId: "es_ES-sharvard-medium", speakerId: 1 }; // Warm Spanish Female
+  if (voice.noizVoiceId === "c0750aac" || name === "coco" || voice.noizVoiceId === "217fe9eb" || name.includes("inma")) {
+    return { modelId: "es_ES-sharvard-medium", speakerId: 1 }; // Femenino cálido y sereno (España HD)
   }
   if (voice.noizVoiceId === "b0a1531a" || name.includes("isabela")) {
-    return { modelId: "es_MX-claude-high", speakerId: 0 }; // Clear LatAm Female HD
+    return { modelId: "es_MX-claude-high", speakerId: 0 }; // Femenino HD brillante (México)
   }
-  if (voice.noizVoiceId === "217fe9eb" || name.includes("inma")) {
-    return { modelId: "es_ES-sharvard-medium", speakerId: 1 }; // Expressive Spain Female
-  }
-  if (voice.noizVoiceId === "212d0ec6" || name.includes("mateo")) {
-    return { modelId: "es_MX-ald-medium", speakerId: 0 };
+  if (voice.noizVoiceId === "212d0ec6" || name.includes("mateo") || name.includes("sebastián") || name.includes("sebastian")) {
+    return { modelId: "es_MX-ald-medium", speakerId: 0 }; // Masculino joven expresivo (México)
   }
 
-  // Regional & gender distribution across all 8 distinct Spanish neural voices
+  // Explicit valid Piper override from imported JSON profile (when not one of the iconic personas above)
+  if (voice.piperModelId && PIPER_MODELS[voice.piperModelId]) {
+    const sid =
+      typeof voice.piperSpeakerId === "number"
+        ? voice.piperSpeakerId
+        : voice.piperModelId === "es_ES-sharvard-medium" && isFemale
+        ? 1
+        : 0;
+    return { modelId: voice.piperModelId, speakerId: sid };
+  }
+  if (voice.shortName && PIPER_MODELS[voice.shortName]) {
+    return {
+      modelId: voice.shortName,
+      speakerId: voice.shortName === "es_ES-sharvard-medium" && isFemale ? 1 : 0
+    };
+  }
+
+  // Age + Gender distinct mapping across ALL 8 real Spanish neural Piper speakers!
+  const hash = simpleHash(voice.id || voice.name || (isFemale ? "f" : "m"));
   if (isFemale) {
-    if (locale.includes("es-ar") || locale.includes("es-uy") || name.includes("abuela") || name.includes("elena")) {
-      return { modelId: "es_AR-daniela-high", speakerId: 0 };
+    if (age.includes("mayor") || locale.includes("es-es")) {
+      return { modelId: "es_ES-sharvard-medium", speakerId: 1 }; // Femenino maduro/sereno ES
     }
-    if (locale.includes("es-es") || locale.includes("spain") || name.includes("spain") || name.includes("itarte")) {
-      return { modelId: "es_ES-sharvard-medium", speakerId: 1 };
+    if (age.includes("niñ") || age.includes("adolesc") || locale.includes("es-ar") || locale.includes("es-uy")) {
+      return { modelId: "es_AR-daniela-high", speakerId: 0 }; // Femenino juvenil/suave AR
     }
-    // Alternate between Claude (MX HD), Daniela (AR HD), and Sharvard-F (ES) based on hash
-    const hash = simpleHash(voice.id || voice.name || "f");
+    if (age.includes("joven") || locale.includes("es-mx") || locale.includes("es-co")) {
+      return { modelId: "es_MX-claude-high", speakerId: 0 }; // Femenino claro/joven MX
+    }
     const femaleChoices = [
       { modelId: "es_MX-claude-high", speakerId: 0 },
       { modelId: "es_ES-sharvard-medium", speakerId: 1 },
@@ -199,17 +197,21 @@ export function resolvePiperVoiceSpec(voice) {
     ];
     return femaleChoices[hash % femaleChoices.length];
   } else {
-    if (locale.includes("es-mx") || locale.includes("latam") || name.includes("homero") || name.includes("sebastián")) {
+    if (age.includes("mayor")) {
+      return hash % 2 === 0
+        ? { modelId: "es_ES-davefx-medium", speakerId: 0 }
+        : { modelId: "es_ES-mls_9972-low", speakerId: 0 };
+    }
+    if (age.includes("niñ") || age.includes("adolesc") || age.includes("joven")) {
       return { modelId: "es_MX-ald-medium", speakerId: 0 };
     }
-    if (locale.includes("es-es") || name.includes("miguel") || name.includes("gato")) {
-      return { modelId: "es_ES-davefx-medium", speakerId: 0 };
+    if (locale.includes("es-mx") || locale.includes("latam")) {
+      return { modelId: "es_MX-ald-medium", speakerId: 0 };
     }
-    const hash = simpleHash(voice.id || voice.name || "m");
     const maleChoices = [
+      { modelId: "es_ES-sharvard-medium", speakerId: 0 },
       { modelId: "es_ES-davefx-medium", speakerId: 0 },
       { modelId: "es_MX-ald-medium", speakerId: 0 },
-      { modelId: "es_ES-sharvard-medium", speakerId: 0 },
       { modelId: "es_ES-mls_10246-low", speakerId: 0 },
       { modelId: "es_ES-mls_9972-low", speakerId: 0 }
     ];
@@ -440,27 +442,42 @@ async function ensureRuntimeLoaded() {
   }
 }
 
-async function getOrCreateSession(modelId, onProgress, allowRemote = false) {
+async function getOrCreateSession(modelId, onProgress, allowRemote = true, voiceGender = "Masculino") {
   if (loadedSessions.has(modelId)) {
-    return loadedSessions.get(modelId);
+    return { ...loadedSessions.get(modelId), resolvedModelId: modelId };
   }
 
   await ensureRuntimeLoaded();
   const meta = PIPER_MODELS[modelId] || PIPER_MODELS["es_ES-davefx-medium"];
 
-  const [configBuf, onnxBuf] = await Promise.all([
-    fetchModelAssetOfflineFirst(meta.id, ".onnx.json", meta.path, { allowRemote }),
-    fetchModelAssetOfflineFirst(meta.id, ".onnx", meta.path, { allowRemote, onProgress })
-  ]);
+  try {
+    const [configBuf, onnxBuf] = await Promise.all([
+      fetchModelAssetOfflineFirst(meta.id, ".onnx.json", meta.path, { allowRemote }),
+      fetchModelAssetOfflineFirst(meta.id, ".onnx", meta.path, { allowRemote, onProgress })
+    ]);
 
-  const config = JSON.parse(new TextDecoder().decode(configBuf));
-  const session = await ortModule.InferenceSession.create(onnxBuf, {
-    executionProviders: ["wasm"]
-  });
+    const config = JSON.parse(new TextDecoder().decode(configBuf));
+    const session = await ortModule.InferenceSession.create(onnxBuf, {
+      executionProviders: ["wasm"]
+    });
 
-  const bundle = { session, config };
-  loadedSessions.set(modelId, bundle);
-  return bundle;
+    const bundle = { session, config };
+    loadedSessions.set(meta.id, bundle);
+    return { ...bundle, resolvedModelId: meta.id };
+  } catch (err) {
+    // If truly offline and this specific model isn't on disk yet, fall back to closest CACHED model of the same gender!
+    const cachedIds = await getCachedModelIds();
+    const isFemale = voiceGender === "Femenino";
+    const genderPreferred = isFemale
+      ? ["es_ES-sharvard-medium", "es_MX-claude-high", "es_AR-daniela-high"]
+      : ["es_ES-davefx-medium", "es_ES-sharvard-medium", "es_MX-ald-medium", "es_ES-mls_10246-low"];
+    const fallbackModelId = genderPreferred.find(id => cachedIds.includes(id)) || cachedIds[0];
+
+    if (fallbackModelId && fallbackModelId !== meta.id) {
+      return await getOrCreateSession(fallbackModelId, onProgress, false, voiceGender);
+    }
+    throw err;
+  }
 }
 
 async function phonemizeText(text, espeakVoice) {
@@ -520,55 +537,53 @@ export async function synthesizeInBrowser({
   if (!cleanText) throw new Error("El texto está vacío.");
 
   const spec = resolvePiperVoiceSpec(voice);
-  const { session, config } = await getOrCreateSession(spec.modelId, onProgress, allowRemoteDownload);
+  const canDownloadOnce = allowRemoteDownload || (typeof navigator !== "undefined" && navigator.onLine !== false);
+  const { session, config, resolvedModelId } = await getOrCreateSession(
+    spec.modelId,
+    onProgress,
+    canDownloadOnce,
+    (voice && voice.gender) || "Masculino"
+  );
 
-  const sampleRate = config.audio.sample_rate || 22050;
+  // ALWAYS preserve exact native sample rate of the neural model (e.g. 22050Hz or 16000Hz) — NEVER mismatch!
+  const sampleRate = (config.audio && config.audio.sample_rate) || 22050;
   const isBiblical =
     dspProfile === "fray_agustin" ||
     dspProfile === "biblico_david" ||
     (voice && (voice.id === "fray-agustin-mayor" || voice.id === "voz-biblia-don-david"));
   const effSentencePause = typeof sentencePauseSec === "number"
     ? sentencePauseSec
-    : (voice && voice.sentencePauseSec) || (isBiblical ? 0.45 : 0.18);
+    : (voice && voice.sentencePauseSec) || (isBiblical ? 0.45 : 0.22);
   const effParagraphPause = typeof paragraphPauseSec === "number"
     ? paragraphPauseSec
-    : (voice && voice.paragraphPauseSec) || (isBiblical ? 0.85 : 0.40);
+    : (voice && voice.paragraphPauseSec) || (isBiblical ? 0.85 : 0.45);
 
-  // Preserve paragraph breaks (\n) so we insert 0.85s pauses on paragraph breaks and 0.45s on inline sentences!
   const paragraphs = text
     .split(/\n+/)
     .map(p => preprocessExpressiveText(p))
     .filter(Boolean);
 
-  // NO AGGRESSIVE PITCH-SHIFTING OR FORMANT DISTORTION ON CLEAN FALLBACK / BIBLICAL VOICES!
-  // Native 0Hz (1.0) or at most subtle -5% (0.95) prevents metallic/robotic tape-slowdown distortion.
-  let pitchFactor = 1.0;
-  if (cleanFallback) {
-    // Pure crystal-clear native pitch (0Hz) — zero formant distortion!
-    pitchFactor = 1.0;
-  } else if (isBiblical || dspProfile === "warm_elder") {
-    const gentleSemitones = Math.max(-0.85, Math.min(0.85, pitchHz / 22));
-    pitchFactor = Math.max(0.95, Math.min(1.05, Math.pow(2, gentleSemitones / 12)));
-  } else {
-    const semitones = Math.max(-5, Math.min(6, pitchHz / 8.5));
-    pitchFactor = Math.pow(2, semitones / 12);
-  }
+  // ZERO DESTRUCTIVE PITCH-SHIFTING OR DETUNE!
+  // Native pitchFactor = 1.0 ALWAYS prevents shrill, metallic, chipmunk or formant distortion.
+  const pitchFactor = 1.0;
 
-  // User speed multiplier (clean native pacing via Piper length_scale — 0.91x default for serene biblical narration!)
-  const effectiveRatePct = cleanFallback && ratePct === 0 ? -9 : ratePct;
-  const userSpeed = Math.max(0.65, Math.min(1.5, 1 + effectiveRatePct / 100));
-  const baseLengthScale = config.inference.length_scale || 1.0;
-  const effectiveLengthScale = (baseLengthScale / userSpeed) * pitchFactor;
+  // Clean native pacing via Piper VITS length_scale (changes speaking rate naturally without altering pitch!)
+  const userSpeed = Math.max(0.7, Math.min(1.4, 1 + ratePct / 100));
+  const baseLengthScale = (config.inference && config.inference.length_scale) || 1.0;
+  const effectiveLengthScale = baseLengthScale / userSpeed;
 
-  const baseNoiseScale = config.inference.noise_scale || 0.667;
-  const clampedEmo = cleanFallback || isBiblical ? Math.min(0.65, emotionalIntensity) : emotionalIntensity;
-  const effectiveNoiseScale = baseNoiseScale * (0.78 + clampedEmo * 0.35);
-  const noiseW = config.inference.noise_w || 0.8;
+  // Use Piper's exact native noise_scale so speech is smooth and crystal-clear (no gritty over-modulation!)
+  const effectiveNoiseScale = (config.inference && config.inference.noise_scale) || 0.667;
+  const noiseW = (config.inference && config.inference.noise_w) || 0.8;
 
   const pcmChunks = [];
-  // Scale silence samples by pitchFactor so after WebAudio resampling at playbackRate=pitchFactor, the real pause duration matches effSentencePause / effParagraphPause exactly!
-  const sentencePauseSamples = new Float32Array(Math.floor(sampleRate * effSentencePause * pitchFactor));
-  const paragraphPauseSamples = new Float32Array(Math.floor(sampleRate * effParagraphPause * pitchFactor));
+  const sentencePauseSamples = new Float32Array(Math.floor(sampleRate * effSentencePause));
+  const paragraphPauseSamples = new Float32Array(Math.floor(sampleRate * effParagraphPause));
+
+  const effectiveSpeakerId =
+    resolvedModelId === "es_ES-sharvard-medium" && voice && voice.gender === "Femenino"
+      ? 1
+      : spec.speakerId || 0;
 
   for (let pIdx = 0; pIdx < paragraphs.length; pIdx++) {
     const sentences = splitIntoChunks(paragraphs[pIdx], 240);
@@ -583,7 +598,7 @@ export async function synthesizeInBrowser({
       };
 
       if (config.num_speakers > 1 || (config.speaker_id_map && Object.keys(config.speaker_id_map).length > 0)) {
-        const sid = Math.min(spec.speakerId || 0, Math.max(0, (config.num_speakers || 1) - 1));
+        const sid = Math.min(effectiveSpeakerId, Math.max(0, (config.num_speakers || 1) - 1));
         feeds.sid = new ortModule.Tensor("int64", BigInt64Array.from([BigInt(sid)]), [1]);
       }
 
@@ -598,7 +613,7 @@ export async function synthesizeInBrowser({
     }
   }
 
-  // Merge Float32 PCM chunks
+  // Merge Float32 PCM chunks at EXACT native sampleRate
   const totalLen = pcmChunks.reduce((acc, arr) => acc + arr.length, 0);
   const mergedPcm = new Float32Array(totalLen);
   let offset = 0;
@@ -607,23 +622,16 @@ export async function synthesizeInBrowser({
     offset += chunk.length;
   }
 
-  // Process through Web Audio OfflineAudioContext with clean mastering EQ (no distortion!)
-  const customDspEq = voice && voice.dspEq ? voice.dspEq : null;
-  const renderedBuffer = await applyAcousticDsp(
-    mergedPcm,
-    sampleRate,
-    pitchFactor,
-    cleanFallback ? "clean_fallback" : dspProfile,
-    cleanFallback ? null : (acousticProfile || (voice && voice.acousticProfile) || null),
-    customDspEq
-  );
+  // Clean -1 dB peak normalization + direct native buffer bypass (ZERO resonant/pitch distortion!)
+  const renderedBuffer = await renderCleanNativeBuffer(mergedPcm, sampleRate);
   const wavBlob = audioBufferToWavBlob(renderedBuffer);
 
   return {
     blob: wavBlob,
     audioBuffer: renderedBuffer,
-    modelId: spec.modelId,
-    speakerId: spec.speakerId,
+    modelId: resolvedModelId,
+    speakerId: effectiveSpeakerId,
+    sampleRate,
     durationSec: renderedBuffer.duration
   };
 }
@@ -675,156 +683,45 @@ export async function synthesizeDialogueInBrowser(blocks, onBlockProgress) {
   };
 }
 
-async function applyAcousticDsp(pcmFloat32, sampleRate, pitchFactor, dspProfile, acousticProfile = null, customDspEq = null) {
-  const outLength = Math.max(1024, Math.ceil(pcmFloat32.length / pitchFactor) + (dspProfile === "horror" ? Math.floor(sampleRate * 0.6) : 0));
-  const offlineCtx = new OfflineAudioContext(1, outLength, sampleRate);
+// CLEAN NATIVE AUDIO BUFFER RENDERER (DIRECT BYPASS + -1 dB PEAK NORMALIZATION)
+// Never alters pitch/detune, never applies resonant peaking filters, preserves exact native sampleRate!
+// For sampleRate > 22050 Hz, applies only an ultra-gentle 11000 Hz (Q=0.7) anti-harshness lowpass.
+async function renderCleanNativeBuffer(pcmFloat32, sampleRate) {
+  const len = Math.max(1024, pcmFloat32.length);
+  const normalized = new Float32Array(pcmFloat32.length);
 
-  const inputBuffer = offlineCtx.createBuffer(1, pcmFloat32.length, sampleRate);
-  inputBuffer.copyToChannel(pcmFloat32, 0);
-
-  const source = offlineCtx.createBufferSource();
-  source.buffer = inputBuffer;
-  source.playbackRate.value = pitchFactor;
-
-  // Gentle studio mastering compressor to keep voice smooth, broadcast-ready & distortion-free
-  const compressor = offlineCtx.createDynamicsCompressor();
-  compressor.threshold.value = -18;
-  compressor.knee.value = 20;
-  compressor.ratio.value = 2.6;
-  compressor.attack.value = 0.008;
-  compressor.release.value = 0.18;
-
-  let lastNode = source;
-
-  // Custom JSON Profile `dsp_eq` chain (low_shelf + presence peaking + smooth lowpass)
-  if ((dspProfile === "custom_eq" || dspProfile === "clean_fallback") && customDspEq && typeof customDspEq === "object") {
-    const lowShelf = offlineCtx.createBiquadFilter();
-    lowShelf.type = "lowshelf";
-    lowShelf.frequency.value = Number(customDspEq.low_shelf_hz) || 180;
-    lowShelf.gain.value = Math.max(-10, Math.min(10, Number(customDspEq.low_shelf_db) || 0));
-
-    const presence = offlineCtx.createBiquadFilter();
-    presence.type = "peaking";
-    presence.frequency.value = Number(customDspEq.presence_hz) || 2800;
-    presence.Q.value = 1.0;
-    presence.gain.value = Math.max(-10, Math.min(10, Number(customDspEq.presence_db) || 0));
-
-    const smoothHigh = offlineCtx.createBiquadFilter();
-    smoothHigh.type = "lowpass";
-    smoothHigh.frequency.value = Math.max(2500, Math.min(18000, Number(customDspEq.lowpass_hz) || 8500));
-    smoothHigh.Q.value = 0.707;
-
-    lastNode.connect(lowShelf);
-    lowShelf.connect(presence);
-    presence.connect(smoothHigh);
-    lastNode = smoothHigh;
-  } else if (dspProfile === "clean_fallback" || dspProfile === "fray_agustin" || dspProfile === "biblico_david") {
-    const warmBody = offlineCtx.createBiquadFilter();
-    warmBody.type = "peaking";
-    warmBody.frequency.value = 180;
-    warmBody.Q.value = 0.85;
-    warmBody.gain.value = 2.0;
-
-    const smoothHigh = offlineCtx.createBiquadFilter();
-    smoothHigh.type = "lowpass";
-    smoothHigh.frequency.value = 8500;
-    smoothHigh.Q.value = 0.707;
-
-    lastNode.connect(warmBody);
-    warmBody.connect(smoothHigh);
-    lastNode = smoothHigh;
-  } else if (dspProfile === "warm_elder") {
-    const chestResonance = offlineCtx.createBiquadFilter();
-    chestResonance.type = "peaking";
-    chestResonance.frequency.value = 180;
-    chestResonance.Q.value = 0.9;
-    chestResonance.gain.value = 2.5;
-
-    const silkyWarmth = offlineCtx.createBiquadFilter();
-    silkyWarmth.type = "lowpass";
-    silkyWarmth.frequency.value = 8200;
-
-    lastNode.connect(chestResonance);
-    chestResonance.connect(silkyWarmth);
-    lastNode = silkyWarmth;
-  } else {
-    const eq = offlineCtx.createBiquadFilter();
-    if (dspProfile === "child") {
-      eq.type = "peaking";
-      eq.frequency.value = 2600;
-      eq.Q.value = 1.2;
-      eq.gain.value = 5.5;
-    } else if (dspProfile === "teen") {
-      eq.type = "highshelf";
-      eq.frequency.value = 3000;
-      eq.gain.value = 4.0;
-    } else if (dspProfile === "elder") {
-      eq.type = "lowshelf";
-      eq.frequency.value = 230;
-      eq.gain.value = 4.5;
-    } else if (dspProfile === "warm") {
-      eq.type = "lowshelf";
-      eq.frequency.value = 200;
-      eq.gain.value = 3.5;
-    } else if (dspProfile === "broadcast") {
-      eq.type = "lowshelf";
-      eq.frequency.value = 160;
-      eq.gain.value = 6.0;
-    } else if (dspProfile === "telephone") {
-      eq.type = "bandpass";
-      eq.frequency.value = 1250;
-      eq.Q.value = 2.2;
-    } else if (dspProfile === "horror") {
-      eq.type = "lowpass";
-      eq.frequency.value = 1900;
-    } else {
-      eq.type = "allpass";
-    }
-    lastNode.connect(eq);
-    lastNode = eq;
+  // Clean -1 dB headroom normalization (0.891 peak) to guarantee ZERO clipping or saturation!
+  let peak = 0;
+  for (let i = 0; i < pcmFloat32.length; i++) {
+    const a = Math.abs(pcmFloat32[i]);
+    if (a > peak) peak = a;
+  }
+  const gain = peak > 0.005 ? Math.min(1.5, 0.891 / peak) : 1.0;
+  for (let i = 0; i < pcmFloat32.length; i++) {
+    normalized[i] = Math.max(-0.98, Math.min(0.98, pcmFloat32[i] * gain));
   }
 
-  // Only apply subtle acoustic profile EQ on non-clean-fallback / non-biblical profiles to avoid filter stacking
-  if (
-    acousticProfile &&
-    typeof acousticProfile.formantWarmthGain === "number" &&
-    dspProfile !== "clean_fallback" &&
-    dspProfile !== "fray_agustin" &&
-    dspProfile !== "biblico_david"
-  ) {
-    const profileLow = offlineCtx.createBiquadFilter();
-    profileLow.type = "lowshelf";
-    profileLow.frequency.value = 210;
-    profileLow.gain.value = Math.max(-4, Math.min(6, acousticProfile.formantWarmthGain));
-
-    const profileHigh = offlineCtx.createBiquadFilter();
-    profileHigh.type = "peaking";
-    profileHigh.frequency.value = 2500;
-    profileHigh.Q.value = 1.0;
-    profileHigh.gain.value = Math.max(-3, Math.min(5, acousticProfile.presenceGain || 1.5));
-
-    lastNode.connect(profileLow);
-    profileLow.connect(profileHigh);
-    lastNode = profileHigh;
+  // For native 16kHz / 22.05kHz models: 100% pure direct bypass (no filter near Nyquist!)
+  if (sampleRate <= 22050) {
+    const offlineCtx = new OfflineAudioContext(1, len, sampleRate);
+    const outBuf = offlineCtx.createBuffer(1, len, sampleRate);
+    outBuf.copyToChannel(normalized, 0);
+    return outBuf;
   }
 
-  if (dspProfile === "horror") {
-    const delay = offlineCtx.createDelay();
-    delay.delayTime.value = 0.14;
-    const feedback = offlineCtx.createGain();
-    feedback.gain.value = 0.35;
-    lastNode.connect(compressor);
-    lastNode.connect(delay);
-    delay.connect(feedback);
-    feedback.connect(delay);
-    delay.connect(compressor);
-  } else {
-    lastNode.connect(compressor);
-  }
-
-  compressor.connect(offlineCtx.destination);
-  source.start(0);
-
+  // For higher sample rates (24kHz / 44.1kHz / 48kHz): ultra-gentle 11000 Hz lowpass (Q=0.7) only
+  const offlineCtx = new OfflineAudioContext(1, len, sampleRate);
+  const inBuf = offlineCtx.createBuffer(1, normalized.length, sampleRate);
+  inBuf.copyToChannel(normalized, 0);
+  const src = offlineCtx.createBufferSource();
+  src.buffer = inBuf;
+  const lp = offlineCtx.createBiquadFilter();
+  lp.type = "lowpass";
+  lp.frequency.value = 11000;
+  lp.Q.value = 0.7;
+  src.connect(lp);
+  lp.connect(offlineCtx.destination);
+  src.start(0);
   return await offlineCtx.startRendering();
 }
 
@@ -945,29 +842,41 @@ export function speakInstantBrowserVoice({ text, voice, pitchHz = 0, ratePct = 0
   const allVoices = window.speechSynthesis.getVoices();
   const isFemale = (voice && voice.gender) === "Femenino";
   const langPrefix = (voice && voice.language) === "en" ? "en" : "es";
+  const preferredShort = String((voice && voice.shortName) || "").toLowerCase();
 
-  // Prefer Microsoft Online Natural Neural voices (built into Edge!) or best Spanish voice matching gender
-  const candidates = allVoices.filter(v => v.lang.toLowerCase().startsWith(langPrefix));
-  const femaleHints = ["elvira", "helena", "laura", "sabina", "dalia", "salome", "elena", "ximena", "paloma", "catalina", "sofia", "maria", "natural"];
-  const maleHints = ["alvaro", "pablo", "raul", "jorge", "tomas", "gonzalo", "mateo", "sebastian", "alonso", "carlos", "andres"];
+  // Filter by language (es-) and partition into distinct Male / Female pools!
+  const langPool = allVoices.filter(v => (v.lang || "").toLowerCase().startsWith(langPrefix));
+  const femaleHints = ["elvira", "paloma", "dalia", "elena", "salome", "ximena", "sabina", "helena", "laura", "catalina", "sofia", "maria", "camila", "paola", "andrea", "tania", "valentina", "karina", "ramona", "belkys", "marta", "karla", "yolanda", "lorena", "teresa", "ana", "female"];
+  const maleHints = ["alvaro", "alonso", "emilio", "jorge", "tomas", "gonzalo", "mateo", "sebastian", "pablo", "raul", "carlos", "andres", "lorenzo", "alex", "juan", "luis", "marcelo", "mario", "roberto", "victor", "manuel", "federico", "rodrigo", "javier", "dario", "male"];
 
-  let chosen = candidates.find(v => {
-    const n = v.name.toLowerCase();
-    const matchGender = isFemale ? femaleHints.some(h => n.includes(h)) : maleHints.some(h => n.includes(h));
-    return n.includes("natural") && matchGender;
-  });
-  if (!chosen) {
-    chosen = candidates.find(v => {
-      const n = v.name.toLowerCase();
-      return isFemale ? femaleHints.some(h => n.includes(h)) : maleHints.some(h => n.includes(h));
-    });
+  const matchesGender = v => {
+    const n = (v.name || "").toLowerCase();
+    return isFemale ? femaleHints.some(h => n.includes(h)) : maleHints.some(h => n.includes(h));
+  };
+
+  // Prefer Microsoft Natural Online voices first, then standard Windows voices matching gender
+  const naturalGenderPool = langPool.filter(v => (v.name || "").toLowerCase().includes("natural") && matchesGender(v));
+  const anyGenderPool = langPool.filter(matchesGender);
+  const activePool = naturalGenderPool.length > 0 ? naturalGenderPool : anyGenderPool.length > 0 ? anyGenderPool : langPool;
+
+  // 1. Direct name match with shortName (e.g. "es-ES-AlvaroNeural" -> "Microsoft Alvaro Online (Natural)")
+  let chosen = null;
+  const shortNameToken = preferredShort.split("-")[2]?.replace("neural", "").replace("multilingual", "") || "";
+  if (shortNameToken && activePool.length > 0) {
+    chosen = activePool.find(v => (v.name || "").toLowerCase().includes(shortNameToken)) || null;
   }
-  if (!chosen && candidates.length > 0) chosen = candidates[0];
-  if (chosen) utter.voice = chosen;
 
-  utter.lang = (voice && voice.locale) || (langPrefix === "es" ? "es-ES" : "en-US");
-  utter.pitch = Math.max(0.3, Math.min(2.0, 1 + pitchHz / 45));
-  utter.rate = Math.max(0.5, Math.min(1.8, 1 + ratePct / 100));
+  // 2. Otherwise deterministically distribute across ALL distinct voices in the gender pool using voice ID hash!
+  if (!chosen && activePool.length > 0) {
+    const idx = simpleHash((voice && (voice.id || voice.name)) || "default") % activePool.length;
+    chosen = activePool[idx];
+  }
+
+  if (chosen) utter.voice = chosen;
+  utter.lang = (chosen && chosen.lang) || (voice && voice.locale) || (langPrefix === "es" ? "es-ES" : "en-US");
+  // Clean native pitch (1.0) — zero artificial shrillness!
+  utter.pitch = 1.0;
+  utter.rate = Math.max(0.7, Math.min(1.35, 1 + ratePct / 100));
 
   window.speechSynthesis.speak(utter);
   return { voiceUsed: chosen ? chosen.name : "Voz del sistema" };

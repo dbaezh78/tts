@@ -12,7 +12,7 @@
 //  6. IndexedDB Reference Audio Vault + Export/Import Voice Profile JSON
 // ============================================================================
 
-import { audioBufferToWavBlob } from "./browser_tts_engine.js?v=3.7";
+import { audioBufferToWavBlob } from "./browser_tts_engine.js?v=3.8";
 
 export const DEFAULT_LOCAL_PYTHON_URL = "http://127.0.0.1:7860";
 
@@ -51,20 +51,20 @@ const ZERO_SHOT_CLOUD_SPACES = [
 // 0. LOCAL PYTHON ZERO-SHOT SERVER CLIENT (http://127.0.0.1:7860 · 100% OFFLINE)
 // Endpoints: GET /health, POST /clone_synthesize, POST /save_voice_disk, GET /list_voices_disk
 // ============================================================================
-export async function checkLocalOfflineEngineHealth(baseUrl = DEFAULT_LOCAL_PYTHON_URL) {
+export async function checkLocalOfflineEngineHealth(baseUrl = DEFAULT_LOCAL_PYTHON_URL, timeoutMs = 800) {
   const cleanBase = String(baseUrl || DEFAULT_LOCAL_PYTHON_URL).trim().replace(/\/$/, "");
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 2200);
+  const timer = setTimeout(() => controller.abort(), Math.max(300, Number(timeoutMs) || 800));
   try {
     const res = await fetch(`${cleanBase}/health`, {
       method: "GET",
       cache: "no-store",
       signal: controller.signal
     });
-    if (!res.ok) return { online: false };
+    if (!res.ok) return { online: false, baseUrl: cleanBase };
     const data = await res.json();
     return {
-      online: data && data.status === "online",
+      online: Boolean(data && data.status === "online"),
       baseUrl: cleanBase,
       ...data
     };
@@ -838,11 +838,11 @@ export async function analyzeVoiceReferenceAudio(fileOrBlob) {
     recommendedDsp = "warm";
   }
 
-  // Keep local fallback pitch super gentle (0Hz to ±4Hz max) so it NEVER distorts formants!
+  // Keep local fallback pitch at 0Hz (ZERO destructive detune/pitch shifting!)
   const recommendedPitchHz = 0;
   const recommendedRatePct = voiceActivityRatio > 0.78 ? 2 : voiceActivityRatio < 0.60 ? -9 : -4;
-  const formantWarmthGain = avgZcr < 1150 ? 2.0 : 1.0;
-  const presenceGain = 1.0;
+  const formantWarmthGain = 0;
+  const presenceGain = 0;
 
   return {
     durationSec,

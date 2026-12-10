@@ -15,7 +15,7 @@ import {
   saveAudioBlobToDB,
   getAudioBlobFromDB,
   audioBufferToWavBlob
-} from "./browser_tts_engine.js?v=3.7";
+} from "./browser_tts_engine.js?v=3.8";
 
 import {
   DEFAULT_LOCAL_PYTHON_URL,
@@ -37,7 +37,7 @@ import {
   synthesizeWithNoizApi,
   synthesizeWithZeroShotCloudSpaces,
   synthesizeWithCustomZeroShotEndpoint
-} from "./voice_cloning_engine.js?v=3.7";
+} from "./voice_cloning_engine.js?v=3.8";
 
 import {
   EXPORT_PRESETS,
@@ -51,14 +51,14 @@ import {
   saveBookChunkBlob,
   loadAllBookChunks,
   clearBookCheckpoint
-} from "./book_and_mp3_engine.js?v=3.7";
+} from "./book_and_mp3_engine.js?v=3.8";
 
 import {
   SAMPLE_VOICE_PROFILE_V1,
   parseAndValidateVoiceProfileJson,
   serializeVoiceToSchemaV1,
   buildVoiceExportFilename
-} from "./voice_profile_io.js?v=3.7";
+} from "./voice_profile_io.js?v=3.8";
 
 // ============================================================================
 // 1. OPTIONAL LAZY FIREBASE SYNC (0 NETWORK CALLS IN DEFAULT OFFLINE MODE!)
@@ -253,8 +253,58 @@ const state = {
   },
   currentlyPlayingVoiceId: null,
   previewAudio: new Audio(),
+  activePlayerBlobUrl: null,
   lastGeneratedResult: null
 };
+
+// Stop & clear previous AudioBuffer / Blob URL so old cached audio NEVER loops or replays!
+function clearActiveAudioOutput(resetDspControls = false) {
+  const mainAudio = document.getElementById("mainAudioElement");
+  if (mainAudio) {
+    try {
+      mainAudio.pause();
+      mainAudio.currentTime = 0;
+      mainAudio.removeAttribute("src");
+      mainAudio.load();
+    } catch (_) {}
+  }
+  try {
+    state.previewAudio.pause();
+    state.previewAudio.currentTime = 0;
+  } catch (_) {}
+  if ("speechSynthesis" in window) {
+    try { window.speechSynthesis.cancel(); } catch (_) {}
+  }
+
+  if (state.activePlayerBlobUrl) {
+    try { URL.revokeObjectURL(state.activePlayerBlobUrl); } catch (_) {}
+    state.activePlayerBlobUrl = null;
+  }
+  state.lastGeneratedResult = null;
+
+  if (resetDspControls) {
+    for (const url of state.blobUrlMap.values()) {
+      try { URL.revokeObjectURL(url); } catch (_) {}
+    }
+    state.blobUrlMap.clear();
+
+    const pitchRange = document.getElementById("pitchRange");
+    const pitchLabel = document.getElementById("pitchValueLabel");
+    if (pitchRange) pitchRange.value = 0;
+    if (pitchLabel) pitchLabel.textContent = "+0Hz";
+
+    const rateRange = document.getElementById("rateRange");
+    const rateLabel = document.getElementById("rateValueLabel");
+    if (rateRange) rateRange.value = 0;
+    if (rateLabel) rateLabel.textContent = "1.00x (+0%)";
+
+    const dspSel = document.getElementById("dspProfileSelect");
+    if (dspSel) dspSel.value = "natural";
+
+    document.getElementById("audioResultCard")?.classList.add("hidden");
+    document.getElementById("fallbackInfoNotice")?.classList.add("hidden");
+  }
+}
 
 // ============================================================================
 // 3. UI HELPERS, STATUS BADGES & PROGRESS BAR
@@ -664,7 +714,7 @@ function applyVoiceOverridesToCatalog() {
 
 async function initCatalog() {
   try {
-    const res = await fetch("./catalog.json?v=3.7", { cache: "no-store" });
+    const res = await fetch("./catalog.json?v=3.8", { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status} al cargar catalog.json`);
     const data = await res.json();
 
@@ -826,30 +876,26 @@ function selectActiveVoice(voice, closeAfter = true) {
   document.getElementById("inspectorVoiceTags").textContent = `${voice.age} · ${voice.gender} · ${(voice.styles || []).join(", ")}`;
 
   const hasRef = voiceHasLocalReferenceAudio(voice);
-  const localOnline = Boolean(state.localEngineHealth && state.localEngineHealth.online);
+  const localOnline = Boolean(state.localEngineHealth && state.localEngineHealth.online && state.localEngineHealth.clone_ready);
+  const speakerSuffix = spec.modelId === "es_ES-sharvard-medium" ? (spec.speakerId === 1 ? " · Mujer" : " · Hombre") : "";
   document.getElementById("activeSpeakerEngineLabel").textContent =
     localOnline && hasRef
       ? `🟢 Motor Local Offline Conectado (127.0.0.1:7860 · Clonación 100% en tu PC)`
-      : hasRef
-      ? `🔒 Modo Local Offline (Referencia lista · Piper ./modelos_locales/)`
-      : `🧠 Motor Local Piper: ${piperMeta ? piperMeta.name : spec.modelId}${spec.speakerId ? " (F)" : ""}`;
+      : `⚡ Piper Local: ${piperMeta ? piperMeta.name : spec.modelId}${speakerSuffix} (Bypass Limpio 0Hz)`;
 
-  const hz = parseHz(voice.pitch);
+  // Keep pitch strictly at 0Hz (clean native speaker voice — zero artificial pitch distortion!)
+  const hz = 0;
   const pct = parsePct(voice.rate);
   const pitchRange = document.getElementById("pitchRange");
   const rateRange = document.getElementById("rateRange");
   pitchRange.value = hz;
   rateRange.value = pct;
-  document.getElementById("pitchValueLabel").textContent = `${hz >= 0 ? "+" : ""}${hz}Hz`;
+  document.getElementById("pitchValueLabel").textContent = "+0Hz";
   const speedMult = (1 + pct / 100).toFixed(2);
   document.getElementById("rateValueLabel").textContent = `${speedMult}x (${pct >= 0 ? "+" : ""}${pct}%)`;
 
   const dspSelect = document.getElementById("dspProfileSelect");
-  if (voice.dspProfile && Array.from(dspSelect.options).some(o => o.value === voice.dspProfile)) {
-    dspSelect.value = voice.dspProfile;
-  } else {
-    dspSelect.value = "natural";
-  }
+  dspSelect.value = "natural";
 
   // Apply voice-specific emotional intensity (e.g. 0.55 Serena for Voz para Biblia Don David)
   const emoSlider = document.getElementById("emoIntensityRange");
@@ -1090,34 +1136,32 @@ async function synthesizeVoiceAudio({
   setFallbackNotice(false);
 
   // =========================================================================
-  // 0. PRIORIDAD ABSOLUTA LOCAL: Servidor Python Zero-Shot en tu PC (http://127.0.0.1:7860)
-  // 100% Offline, F5-TTS Español / XTTS-v2, cero internet!
+  // 0. CHECK RÁPIDO (800ms) A http://127.0.0.1:7860/health ANTES DE CLONAR EN LOCAL
   // =========================================================================
   let localPythonAttempted = false;
-  if (
-    (engineMode === "local-offline" || engineMode === "auto-clone") &&
-    refBlob &&
-    state.localEngineHealth &&
-    state.localEngineHealth.online &&
-    state.localEngineHealth.clone_ready
-  ) {
-    localPythonAttempted = true;
-    try {
-      if (onStatusUpdate) onStatusUpdate("cloning", "⏳ Clonando timbre 100% local en tu PC (F5-TTS / XTTS)...");
-      const res = await synthesizeWithLocalPythonServer({
-        baseUrl: state.localPythonUrl,
-        refAudioBlob: refBlob,
-        refText,
-        targetText: text,
-        speed,
-        language: (voice && voice.language) || "es",
-        pausePeriodSec: (voice && voice.sentencePauseSec) || 0.45,
-        pauseParagraphSec: (voice && voice.paragraphPauseSec) || 0.85
-      });
-      if (onStatusUpdate) onStatusUpdate("active", "🟢 Motor Local Offline Conectado (100% en tu PC)");
-      return res;
-    } catch (err) {
-      console.info("[Motor Local 7860]", err.message);
+  if ((engineMode === "local-offline" || engineMode === "auto-clone") && refBlob) {
+    const liveHealth = await checkLocalOfflineEngineHealth(state.localPythonUrl, 800);
+    state.localEngineHealth = liveHealth;
+
+    if (liveHealth.online && liveHealth.clone_ready) {
+      localPythonAttempted = true;
+      try {
+        if (onStatusUpdate) onStatusUpdate("cloning", "⏳ Clonando timbre exacto en Motor Local (127.0.0.1:7860)...");
+        const res = await synthesizeWithLocalPythonServer({
+          baseUrl: state.localPythonUrl,
+          refAudioBlob: refBlob,
+          refText,
+          targetText: text,
+          speed,
+          language: (voice && voice.language) || "es",
+          pausePeriodSec: (voice && voice.sentencePauseSec) || 0.45,
+          pauseParagraphSec: (voice && voice.paragraphPauseSec) || 0.85
+        });
+        if (onStatusUpdate) onStatusUpdate("active", "🟢 Motor Local Offline Conectado (100% en tu PC)");
+        return res;
+      } catch (err) {
+        console.info("[Motor Local 7860]", err.message);
+      }
     }
   }
 
@@ -1227,39 +1271,39 @@ async function synthesizeVoiceAudio({
   }
 
   // =========================================================================
-  // RESPALDO LOCAL INMEDIATO: Piper ONNX desde ./modelos_locales/piper/ (SIN INTERNET)
+  // RESPALDO LOCAL INMEDIATO: Motor Neuronal Local (Piper ONNX · Bypass Limpio)
+  // Cada voz usa SU PROPIO modelo Piper ONNX (sin pitch-shifting ni distorsión DSP!)
   // =========================================================================
-  const discreteMsg = state.strictOfflineMode
-    ? localPythonAttempted
-      ? "ℹ️ Motor Python 7860 ocupado; usando voz neuronal local Piper calibrada (alta claridad · 100% offline)"
-      : "ℹ️ Modo 100% Offline Local: usando voz neuronal local Piper calibrada (ejecuta iniciar_estudio_offline.bat para clonación F5-TTS en tu PC)"
-    : "ℹ️ Motor Zero-Shot externo no disponible; usando voz neuronal local calibrada (alta claridad)";
+  const discreteMsg =
+    "⚡ Modo Navegador Local (Piper ONNX) — Para clonación exacta por archivo ejecuta iniciar_estudio_offline.bat";
 
-  if (externalZeroShotUnavailable || (refBlob && (!state.localEngineHealth || !state.localEngineHealth.online || !state.localEngineHealth.clone_ready))) {
+  if (!localPythonAttempted || externalZeroShotUnavailable) {
     setFallbackNotice(true, discreteMsg);
-  }
-  if (onStatusUpdate) {
-    onStatusUpdate("offline", "🔒 Voz Neuronal Local Calibrada (Piper ONNX · 100% Offline)");
   }
 
   const spec = resolvePiperVoiceSpec(voice);
   const meta = PIPER_MODELS[spec.modelId];
+  const spkTag = spec.modelId === "es_ES-sharvard-medium" ? (spec.speakerId === 1 ? " · Mujer" : " · Hombre") : "";
+
+  if (onStatusUpdate) {
+    onStatusUpdate("offline", `⚡ Piper Local: ${meta ? meta.name : spec.modelId}${spkTag}`);
+  }
 
   const result = await synthesizeInBrowser({
     text,
     voice,
     pitchHz: 0,
-    ratePct: ratePct === 0 ? -9 : ratePct,
-    dspProfile: voice && voice.dspEq ? "custom_eq" : dspProfile === "natural" ? "clean_fallback" : dspProfile,
-    emotionalIntensity: Math.min(0.6, emoIntensity),
+    ratePct,
+    dspProfile: "natural",
+    emotionalIntensity: 0.55,
     acousticProfile: null,
-    cleanFallback: !(voice && voice.dspEq),
-    allowRemoteDownload: !state.strictOfflineMode,
+    cleanFallback: true,
+    allowRemoteDownload: typeof navigator !== "undefined" && navigator.onLine !== false,
     onProgress: prog => {
       if (!prog.cached) {
         setEngineProgress(
           true,
-          `🧠 Cargando modelo neuronal local ${meta ? meta.name : spec.modelId} (${prog.loadedMB} / ${prog.totalMB} MB)...`,
+          `🧠 Cargando locutor Piper ${meta ? meta.name : spec.modelId} (${prog.loadedMB} / ${prog.totalMB} MB)...`,
           prog.percent
         );
       }
@@ -1269,10 +1313,13 @@ async function synthesizeVoiceAudio({
   await refreshCachedModelsStatus();
   renderDownloadableModels();
 
+  const usedMeta = PIPER_MODELS[result.modelId] || meta;
+  const usedSpkTag = result.modelId === "es_ES-sharvard-medium" ? (result.speakerId === 1 ? " · Mujer" : " · Hombre") : "";
+
   return {
     blob: result.blob,
     ext: "wav",
-    engineLabel: `Voz Neuronal Local Calibrada · 100% Offline (${spec.modelId})`,
+    engineLabel: `Piper ONNX Limpio (${usedMeta ? usedMeta.name : result.modelId}${usedSpkTag} · ${result.sampleRate || 22050}Hz)`,
     mode: "offline"
   };
 }
@@ -1388,14 +1435,17 @@ async function synthesizeMainText() {
     return;
   }
 
+  // ALWAYS clear previous AudioBuffer & Blob URL before generating new audio (zero stale loop!)
+  clearActiveAudioOutput(false);
+
   const voice = state.selectedVoice || state.voices[0];
-  const baseHz = parseInt(document.getElementById("pitchRange").value, 10) || 0;
+  // Never add artificial pitch distortion on synthesis
+  const finalHz = 0;
   const basePct = parseInt(document.getElementById("rateRange").value, 10) || 0;
-  const finalHz = Math.max(-45, Math.min(55, baseHz + state.activeEmotionPitchMod));
-  const finalPct = Math.max(-40, Math.min(50, basePct + state.activeEmotionRateMod));
-  const dspProfile = document.getElementById("dspProfileSelect").value;
+  const finalPct = Math.max(-30, Math.min(35, basePct));
+  const dspProfile = "natural";
   const engineMode = document.getElementById("engineModeSelect").value;
-  const emoIntensity = (parseInt(document.getElementById("emoIntensityRange").value, 10) || 80) / 100;
+  const emoIntensity = (parseInt(document.getElementById("emoIntensityRange").value, 10) || 55) / 100;
 
   if (engineMode === "browser-instant") {
     try {
@@ -1482,6 +1532,7 @@ async function finalizeGeneratedBlob(blob, text, voice, engineLabel, ext = "mp3"
 
   await saveAudioBlobToDB(id, blob);
   const objectUrl = URL.createObjectURL(blob);
+  state.activePlayerBlobUrl = URL.createObjectURL(blob);
   state.blobUrlMap.set(id, objectUrl);
 
   const prettySize = formatBytesLabel(blob.size);
@@ -1517,7 +1568,9 @@ async function finalizeGeneratedBlob(blob, text, voice, engineLabel, ext = "mp3"
   dlBtn.textContent = `⬇ Descargar ${ext.toUpperCase()} (${prettySize})`;
 
   const mainAudio = document.getElementById("mainAudioElement");
-  mainAudio.src = objectUrl;
+  mainAudio.pause();
+  mainAudio.src = state.activePlayerBlobUrl || objectUrl;
+  mainAudio.load();
   mainAudio.play().catch(() => {});
   drawWaveformAnimation(mainAudio);
 
@@ -2353,111 +2406,52 @@ function drawWaveformAnimation(audioEl) {
 
 async function exportDspWavFile() {
   if (!state.lastGeneratedResult || !state.lastGeneratedResult.audioUrl) {
-    showToast("Primero genera un audio para exportarlo con efecto DSP.");
+    showToast("Primero genera un audio para exportarlo en WAV limpio.");
     return;
   }
 
-  const dspProfile = document.getElementById("dspProfileSelect").value;
-  showToast(`Aplicando filtro DSP "${dspProfile}" y descargando WAV...`);
+  showToast("Exportando WAV limpio (normalización -1 dB · paso-bajo suave 11 kHz · sin distorsión)...");
 
   try {
     const response = await fetch(state.lastGeneratedResult.audioUrl);
     const arrayBuffer = await response.arrayBuffer();
     const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     const decoded = await audioCtx.decodeAudioData(arrayBuffer);
+    try { await audioCtx.close(); } catch (_) {}
 
-    const offlineCtx = new OfflineAudioContext(
-      decoded.numberOfChannels,
-      decoded.length,
-      decoded.sampleRate
-    );
+    const chData = decoded.getChannelData(0);
+    let peak = 0;
+    for (let i = 0; i < chData.length; i++) {
+      const a = Math.abs(chData[i]);
+      if (a > peak) peak = a;
+    }
+    const normGain = peak > 0.005 ? Math.min(1.5, 0.891 / peak) : 1.0;
 
-    const source = offlineCtx.createBufferSource();
-    source.buffer = decoded;
-
-    let lastNode = source;
-    const customEq = state.selectedVoice && state.selectedVoice.dspEq ? state.selectedVoice.dspEq : null;
-    if (dspProfile === "custom_eq" && customEq) {
-      const lowShelf = offlineCtx.createBiquadFilter();
-      lowShelf.type = "lowshelf";
-      lowShelf.frequency.value = Number(customEq.low_shelf_hz) || 180;
-      lowShelf.gain.value = Number(customEq.low_shelf_db) || 2.0;
-      const presence = offlineCtx.createBiquadFilter();
-      presence.type = "peaking";
-      presence.frequency.value = Number(customEq.presence_hz) || 2800;
-      presence.Q.value = 1.0;
-      presence.gain.value = Number(customEq.presence_db) || 1.5;
-      const smoothHigh = offlineCtx.createBiquadFilter();
-      smoothHigh.type = "lowpass";
-      smoothHigh.frequency.value = Number(customEq.lowpass_hz) || 8500;
-      lastNode.connect(lowShelf);
-      lowShelf.connect(presence);
-      presence.connect(smoothHigh);
-      lastNode = smoothHigh;
-    } else if (dspProfile === "fray_agustin" || dspProfile === "biblico_david") {
-      const warmBody = offlineCtx.createBiquadFilter();
-      warmBody.type = "peaking";
-      warmBody.frequency.value = 180;
-      warmBody.Q.value = 0.85;
-      warmBody.gain.value = 2.0;
-      const smoothHigh = offlineCtx.createBiquadFilter();
-      smoothHigh.type = "lowpass";
-      smoothHigh.frequency.value = 8500;
-      lastNode.connect(warmBody);
-      warmBody.connect(smoothHigh);
-      lastNode = smoothHigh;
-    } else if (dspProfile === "warm_elder") {
-      const chest = offlineCtx.createBiquadFilter();
-      chest.type = "lowshelf";
-      chest.frequency.value = 165;
-      chest.gain.value = 5.2;
-      const presence = offlineCtx.createBiquadFilter();
-      presence.type = "peaking";
-      presence.frequency.value = 2150;
-      presence.gain.value = 2.6;
-      lastNode.connect(chest);
-      chest.connect(presence);
-      lastNode = presence;
-    } else {
-      const filter = offlineCtx.createBiquadFilter();
-      if (dspProfile === "child") {
-        filter.type = "peaking";
-        filter.frequency.value = 2600;
-        filter.gain.value = 6.5;
-      } else if (dspProfile === "teen") {
-        filter.type = "highshelf";
-        filter.frequency.value = 3200;
-        filter.gain.value = 4.5;
-      } else if (dspProfile === "elder") {
-        filter.type = "lowshelf";
-        filter.frequency.value = 240;
-        filter.gain.value = 5.5;
-      } else if (dspProfile === "horror") {
-        filter.type = "lowpass";
-        filter.frequency.value = 1750;
-      } else if (dspProfile === "telephone") {
-        filter.type = "bandpass";
-        filter.frequency.value = 1200;
-        filter.Q.value = 2.0;
-      } else if (dspProfile === "warm" || dspProfile === "broadcast") {
-        filter.type = "lowshelf";
-        filter.frequency.value = 180;
-        filter.gain.value = 4.5;
-      } else {
-        filter.type = "allpass";
-      }
-      lastNode.connect(filter);
-      lastNode = filter;
+    const offlineCtx = new OfflineAudioContext(1, decoded.length, decoded.sampleRate);
+    const cleanBuf = offlineCtx.createBuffer(1, decoded.length, decoded.sampleRate);
+    const outArr = cleanBuf.getChannelData(0);
+    for (let i = 0; i < chData.length; i++) {
+      outArr[i] = Math.max(-0.98, Math.min(0.98, chData[i] * normGain));
     }
 
-    lastNode.connect(offlineCtx.destination);
-    source.start(0);
+    let renderedBuffer = cleanBuf;
+    if (decoded.sampleRate > 22050) {
+      const source = offlineCtx.createBufferSource();
+      source.buffer = cleanBuf;
+      const lp = offlineCtx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.value = 11000;
+      lp.Q.value = 0.7;
+      source.connect(lp);
+      lp.connect(offlineCtx.destination);
+      source.start(0);
+      renderedBuffer = await offlineCtx.startRendering();
+    }
 
-    const renderedBuffer = await offlineCtx.startRendering();
     const wavBlob = audioBufferToWavBlob(renderedBuffer);
     const safeName = (state.lastGeneratedResult.voiceName || "voz").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 30);
-    triggerBlobDownload(wavBlob, `tts_dsp_${dspProfile}_${safeName}.wav`);
-    showToast("✓ WAV procesado con filtro DSP descargado en tu PC.");
+    triggerBlobDownload(wavBlob, `tts_limpio_${safeName}.wav`);
+    showToast("✓ WAV limpio (-1 dB, sin distorsión) descargado en tu PC.");
   } catch (err) {
     showToast(`Error exportando WAV: ${err.message}`);
   }
@@ -2826,13 +2820,19 @@ async function importVoiceProfilesFromJsonInput(rawJsonStr) {
 // 15. EVENT LISTENERS
 // ============================================================================
 document.addEventListener("DOMContentLoaded", () => {
-  // Register Service Worker v3.7 so local web server, IIS & GitHub Pages stay fresh offline
+  // Register Service Worker v3.8 so local web server, IIS & GitHub Pages stay fresh offline
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
-    navigator.serviceWorker.register("./sw.js?v=3.7").catch(() => {});
+    navigator.serviceWorker.register("./sw.js?v=3.8").catch(() => {});
   }
 
   setupFirebaseAuth();
   initCatalog();
+
+  // Button: Limpiar Caché de Audio / Resetear DSP
+  document.getElementById("btnResetAudioAndDsp")?.addEventListener("click", () => {
+    clearActiveAudioOutput(true);
+    showToast("🧹 Caché de audio limpiada y DSP reseteado a Bypass Limpio (0Hz · Sin Distorsión).");
+  });
 
   // Offline / Local Engine & Optional Firebase Sync Controls
   document.getElementById("btnRecheckLocalEngine")?.addEventListener("click", async () => {

@@ -3,7 +3,7 @@
 // 100% Client-Side for GitHub Pages & IIS — handles 80,000+ chars (Proverbios!)
 // ============================================================================
 
-import { audioBufferToWavBlob } from "./browser_tts_engine.js?v=3.7";
+import { audioBufferToWavBlob } from "./browser_tts_engine.js?v=3.8";
 
 const BOOK_DB_NAME = "NoizBookQueueDB";
 const BOOK_META_STORE = "meta";
@@ -115,7 +115,7 @@ export function ensureLameJsLoaded(allowRemoteCdn = false) {
     };
 
     // 100% Local bundled ./vendor/lame.min.js (zero CDN calls in offline mode!)
-    loadScript("./vendor/lame.min.js?v=3.7", () => {
+    loadScript("./vendor/lame.min.js?v=3.8", () => {
       if (!allowRemoteCdn) {
         lameLoadedPromise = null;
         reject(new Error("Falta el archivo local ./vendor/lame.min.js."));
@@ -163,7 +163,60 @@ function float32ToInt16(float32Arr) {
   return out;
 }
 
-// Convert a single WAV/MP3 Blob into the chosen export preset (mp3-64, mp3-128, or wav-pcm)
+// Direct native 16-bit PCM WAV reader — preserves EXACT native sampleRate (22050/24000/16000/44100 Hz)
+// WITHOUT double-resampling through 48kHz AudioContext (prevents pitch shift & metallic aliasing!)
+function tryReadNativePcm16Wav(arrayBuffer) {
+  try {
+    if (arrayBuffer.byteLength < 44) return null;
+    const view = new DataView(arrayBuffer);
+    // "RIFF" and "WAVE"
+    if (view.getUint32(0, false) !== 0x52494646 || view.getUint32(8, false) !== 0x57415645) return null;
+
+    let offset = 12;
+    let audioFormat = 0;
+    let numChannels = 0;
+    let sampleRate = 0;
+    let bitsPerSample = 0;
+    let dataOffset = -1;
+    let dataSize = 0;
+
+    while (offset + 8 <= arrayBuffer.byteLength) {
+      const chunkId = view.getUint32(offset, false);
+      const chunkSize = view.getUint32(offset + 4, true);
+      if (chunkId === 0x666d7420) { // "fmt "
+        audioFormat = view.getUint16(offset + 8, true);
+        numChannels = view.getUint16(offset + 10, true);
+        sampleRate = view.getUint32(offset + 12, true);
+        bitsPerSample = view.getUint16(offset + 22, true);
+      } else if (chunkId === 0x64617461) { // "data"
+        dataOffset = offset + 8;
+        dataSize = Math.min(chunkSize, arrayBuffer.byteLength - dataOffset);
+        break;
+      }
+      offset += 8 + chunkSize + (chunkSize % 2);
+    }
+
+    if (audioFormat !== 1 || bitsPerSample !== 16 || dataOffset < 0 || !sampleRate) return null;
+    const totalFrames = Math.floor(dataSize / (2 * numChannels));
+    const monoPcm16 = new Int16Array(totalFrames);
+    for (let i = 0; i < totalFrames; i++) {
+      if (numChannels === 1) {
+        monoPcm16[i] = view.getInt16(dataOffset + i * 2, true);
+      } else {
+        let sum = 0;
+        for (let c = 0; c < numChannels; c++) {
+          sum += view.getInt16(dataOffset + (i * numChannels + c) * 2, true);
+        }
+        monoPcm16[i] = Math.round(sum / numChannels);
+      }
+    }
+    return { pcm16: monoPcm16, sampleRate };
+  } catch (_) {
+    return null;
+  }
+}
+
+// Convert a single WAV/MP3 Blob into the chosen export preset while PRESERVING NATIVE sampleRate!
 export async function convertBlobToPreset(inputBlob, presetId = "mp3-64") {
   const preset = EXPORT_PRESETS[presetId] || EXPORT_PRESETS["mp3-64"];
   if (preset.ext === "wav") {
@@ -175,10 +228,22 @@ export async function convertBlobToPreset(inputBlob, presetId = "mp3-64") {
   }
 
   const lame = await ensureLameJsLoaded();
-  const pcmFloat = await decodeBlobToResampledMonoPcm(inputBlob, preset.sampleRate);
-  const pcm16 = float32ToInt16(pcmFloat);
+  const arrBuf = await inputBlob.arrayBuffer();
 
-  const encoder = new lame.Mp3Encoder(1, preset.sampleRate, preset.kbps);
+  // Prefer ZERO-RESAMPLE direct WAV PCM extraction (exact native sampleRate: 22050, 24000, 16000, 44100 Hz!)
+  let encodeRate;
+  let pcm16;
+  const nativeWav = tryReadNativePcm16Wav(arrBuf);
+  if (nativeWav && [16000, 22050, 24000, 32000, 44100, 48000].includes(nativeWav.sampleRate)) {
+    encodeRate = nativeWav.sampleRate;
+    pcm16 = nativeWav.pcm16;
+  } else {
+    encodeRate = preset.sampleRate;
+    const pcmFloat = await decodeBlobToResampledMonoPcm(inputBlob, encodeRate);
+    pcm16 = float32ToInt16(pcmFloat);
+  }
+
+  const encoder = new lame.Mp3Encoder(1, encodeRate, preset.kbps);
   const mp3Chunks = [];
   const blockSize = 1152;
 

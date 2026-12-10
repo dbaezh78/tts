@@ -6,7 +6,7 @@
   <title>Noiz AI Studio V3 Pro · 100% Local Offline TTS & Voice Cloning (dbaeztts)</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎙️</text></svg>" />
   <link rel="shortcut icon" href="./favicon.ico" />
-  <link rel="stylesheet" href="./styles.css?v=3.7" />
+  <link rel="stylesheet" href="./styles.css?v=3.8" />
 </head>
 <body>
   <div class="app-shell">
@@ -335,6 +335,9 @@
                 <button id="btnGoToModelsView" class="btn-secondary-action" title="Gestionar modelos neuronales offline en tu navegador">
                   🧠 Modelos Offline
                 </button>
+                <button id="btnResetAudioAndDsp" type="button" class="btn-secondary-action" title="Limpiar caché del reproductor de audio y resetear DSP a bypass limpio (0Hz)">
+                  🧹 Limpiar Caché de Audio / Resetear DSP
+                </button>
               </div>
 
               <div class="production-right-cta">
@@ -535,17 +538,17 @@
               <div class="inspector-section">
                 <label class="inspector-label" for="dspProfileSelect">Filtro Acústico y Timbre DSP</label>
                 <select id="dspProfileSelect" class="studio-select">
-                  <option value="natural">🎙️ Studio (Estudio Original)</option>
-                  <option value="custom_eq">🎛️ EQ Personalizado (Perfil JSON `dsp_eq`)</option>
-                  <option value="fray_agustin">🕊️ Fray Agustín · Cálido y Templado (180Hz +2dB · 8.5kHz)</option>
-                  <option value="biblico_david">📖 Timbre Cálido de Estudio (Voz para Biblia Don David)</option>
-                  <option value="warm_elder">👴 Señor Mayor Cálido (Resonancia Pectoral Realista)</option>
-                  <option value="child">🎈 Timbre Infantil (Niño / Niña)</option>
-                  <option value="teen">⚡ Juvenil / Adolescente Brillante</option>
-                  <option value="warm">🔥 Cálido / Podcast Íntimo</option>
-                  <option value="broadcast">📻 Radio / Locutor Profundo</option>
-                  <option value="elder">🕰️ Persona Mayor / Abuelo(a) Clásico</option>
-                  <option value="horror">👻 Hall / Terror con Reverberación</option>
+                  <option value="natural" selected>🎙️ Bypass Limpio (Original Nativo · -1 dB · Sin Distorsión)</option>
+                  <option value="custom_eq">🎛️ EQ Suave (Perfil JSON `dsp_eq`)</option>
+                  <option value="fray_agustin">🕊️ Fray Agustín · Limpio y Templado (Sin Distorsión)</option>
+                  <option value="biblico_david">📖 Voz para Biblia Don David · Limpio Nativo</option>
+                  <option value="warm_elder">👴 Señor Mayor · Limpio Natural</option>
+                  <option value="child">🎈 Timbre Infantil (Sin Pitch Artificial)</option>
+                  <option value="teen">⚡ Juvenil / Adolescente Natural</option>
+                  <option value="warm">🔥 Cálido / Podcast Limpio</option>
+                  <option value="broadcast">📻 Radio / Locutor Limpio</option>
+                  <option value="elder">🕰️ Persona Mayor / Abuelo(a)</option>
+                  <option value="horror">👻 Hall / Terror</option>
                   <option value="telephone">📞 Efecto Teléfono</option>
                 </select>
               </div>
@@ -1108,6 +1111,6 @@
   <!-- Toast Notification -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=3.7"></script>
+  <script type="module" src="./app.js?v=3.8"></script>
 </body>
 </html>

@@ -4,7 +4,7 @@
 // Validates & maps engine_config, dsp_eq, cloning_reference (Base64), tags, etc.
 // ============================================================================
 
-import { blobToBase64, base64ToBlob } from "./voice_cloning_engine.js?v=3.7";
+import { blobToBase64, base64ToBlob } from "./voice_cloning_engine.js?v=3.8";
 
 export const VOICE_PROFILE_SCHEMA_VERSION = "dbaeztts-voice-v1";
 

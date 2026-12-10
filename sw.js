@@ -4,7 +4,7 @@
 // Automatically purges older cache buckets on activation.
 // ============================================================================
 
-const SW_CACHE_VERSION = "noiz-studio-shell-v3.6";
+const SW_CACHE_VERSION = "noiz-studio-shell-v3.7";
 const PRESERVED_CACHES = new Set([SW_CACHE_VERSION, "noiz-piper-onnx-cache-v1"]);
 
 self.addEventListener("install", event => {

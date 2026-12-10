@@ -1,3 +1,12 @@
 node_modules/
 modelos_onnx/*.onnx
+modelos_locales/f5_spanish/
+modelos_locales/vocos/
+modelos_locales/xtts_v2/
+modelos_locales/piper/*.onnx
+modelos_locales/piper/*.json
+modelos_locales/piper/*.part
+motor_local/venv/
+motor_local/__pycache__/
+*.pyc
 .env

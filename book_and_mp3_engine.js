@@ -3,7 +3,7 @@
 // 100% Client-Side for GitHub Pages & IIS — handles 80,000+ chars (Proverbios!)
 // ============================================================================
 
-import { audioBufferToWavBlob } from "./browser_tts_engine.js?v=3.6";
+import { audioBufferToWavBlob } from "./browser_tts_engine.js?v=3.7";
 
 const BOOK_DB_NAME = "NoizBookQueueDB";
 const BOOK_META_STORE = "meta";
@@ -87,7 +87,7 @@ export function formatBytesLabel(bytes) {
 // ============================================================================
 let lameLoadedPromise = null;
 
-export function ensureLameJsLoaded() {
+export function ensureLameJsLoaded(allowRemoteCdn = false) {
   if (typeof window !== "undefined" && window.lamejs && window.lamejs.Mp3Encoder) {
     return Promise.resolve(window.lamejs);
   }
@@ -109,13 +109,18 @@ export function ensureLameJsLoaded() {
       };
       s.onerror = () => {
         if (onFail) onFail();
-        else reject(new Error("No se pudo cargar lamejs para codificación MP3."));
+        else reject(new Error("No se pudo cargar ./vendor/lame.min.js para codificación MP3 local."));
       };
       document.head.appendChild(s);
     };
 
-    // Prefer HTTPS jsDelivr CDN with instant bundled local fallback (works online & offline on GitHub Pages + IIS)
-    loadScript("./vendor/lame.min.js?v=3.6", () => {
+    // 100% Local bundled ./vendor/lame.min.js (zero CDN calls in offline mode!)
+    loadScript("./vendor/lame.min.js?v=3.7", () => {
+      if (!allowRemoteCdn) {
+        lameLoadedPromise = null;
+        reject(new Error("Falta el archivo local ./vendor/lame.min.js."));
+        return;
+      }
       loadScript("https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js", () => {
         lameLoadedPromise = null;
         reject(new Error("No se pudo cargar lamejs desde local ni CDN."));

@@ -1,20 +1,8 @@
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
-import {
-  getAuth,
-  GoogleAuthProvider,
-  signInWithPopup,
-  onAuthStateChanged,
-  signOut
-} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
-import {
-  getFirestore,
-  doc,
-  setDoc,
-  getDoc,
-  deleteDoc,
-  collection,
-  getDocs
-} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+// ============================================================================
+// NOIZ AI STUDIO V3 PRO — 100% LOCAL / OFFLINE ARCHITECTURE (v3.7)
+// Zero external CDN / API / Firebase calls by default when Modo Offline is ON!
+// Firebase SDK is loaded lazily ONLY if the user explicitly activates Sync.
+// ============================================================================
 
 import {
   PIPER_MODELS,
@@ -27,9 +15,15 @@ import {
   saveAudioBlobToDB,
   getAudioBlobFromDB,
   audioBufferToWavBlob
-} from "./browser_tts_engine.js?v=3.6";
+} from "./browser_tts_engine.js?v=3.7";
 
 import {
+  DEFAULT_LOCAL_PYTHON_URL,
+  checkLocalOfflineEngineHealth,
+  synthesizeWithLocalPythonServer,
+  saveVoiceToLocalDisk,
+  listVoicesFromLocalDisk,
+  deleteVoiceFromLocalDisk,
   saveReferenceAudioToVault,
   getReferenceAudioFromVault,
   deleteReferenceAudioFromVault,
@@ -43,7 +37,7 @@ import {
   synthesizeWithNoizApi,
   synthesizeWithZeroShotCloudSpaces,
   synthesizeWithCustomZeroShotEndpoint
-} from "./voice_cloning_engine.js?v=3.6";
+} from "./voice_cloning_engine.js?v=3.7";
 
 import {
   EXPORT_PRESETS,
@@ -57,17 +51,17 @@ import {
   saveBookChunkBlob,
   loadAllBookChunks,
   clearBookCheckpoint
-} from "./book_and_mp3_engine.js?v=3.6";
+} from "./book_and_mp3_engine.js?v=3.7";
 
 import {
   SAMPLE_VOICE_PROFILE_V1,
   parseAndValidateVoiceProfileJson,
   serializeVoiceToSchemaV1,
   buildVoiceExportFilename
-} from "./voice_profile_io.js?v=3.6";
+} from "./voice_profile_io.js?v=3.7";
 
 // ============================================================================
-// 1. FIREBASE INITIALIZATION (dbaeztts / project-526674425669)
+// 1. OPTIONAL LAZY FIREBASE SYNC (0 NETWORK CALLS IN DEFAULT OFFLINE MODE!)
 // ============================================================================
 const firebaseConfig = {
   apiKey: "AIzaSyBswt-wFNnRyUEtPb98BMd4MgZBRdrnw5Y",
@@ -78,17 +72,75 @@ const firebaseConfig = {
   appId: "1:526674425669:web:8bc4b7c7e4f0439e46702c"
 };
 
+let fbSdk = null;
 let firebaseApp = null;
 let auth = null;
 let db = null;
 let currentUser = null;
 
-try {
-  firebaseApp = initializeApp(firebaseConfig);
-  auth = getAuth(firebaseApp);
-  db = getFirestore(firebaseApp);
-} catch (err) {
-  console.warn("Firebase init warning:", err);
+async function ensureFirebaseLoadedIfEnabled() {
+  if (!state.firebaseSyncEnabled) return false;
+  if (fbSdk && auth && db) return true;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    showToast("Sin conexión a internet: Firebase permanecerá en pausa (tus datos están a salvo localmente).");
+    return false;
+  }
+  try {
+    const [appMod, authMod, fsMod] = await Promise.all([
+      import("https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js"),
+      import("https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js"),
+      import("https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js")
+    ]);
+    fbSdk = { ...appMod, ...authMod, ...fsMod };
+    firebaseApp = fbSdk.initializeApp(firebaseConfig);
+    auth = fbSdk.getAuth(firebaseApp);
+    db = fbSdk.getFirestore(firebaseApp);
+    bindFirebaseAuthObserver();
+    return true;
+  } catch (err) {
+    console.info("[Firebase opcional] No se pudo cargar (modo offline):", err.message);
+    return false;
+  }
+}
+
+// ============================================================================
+// 1B. OFFLINE-SAFE LOCAL SVG AVATAR GENERATOR (ZERO REMOTE IMAGE CALLS!)
+// ============================================================================
+const DEFAULT_LOCAL_SVG_AVATAR =
+  "data:image/svg+xml," +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#4f46e5"/><stop offset="100%" stop-color="#0ea5e9"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="url(#g)"/><text x="32" y="42" font-size="28" text-anchor="middle">🎙️</text></svg>`
+  );
+
+function getOfflineSafeAvatar(voice) {
+  if (!voice) return DEFAULT_LOCAL_SVG_AVATAR;
+  if (!state.strictOfflineMode && voice.avatar && !voice.avatar.startsWith("data:")) {
+    return voice.avatar;
+  }
+  if (voice.avatar && (voice.avatar.startsWith("data:") || voice.avatar.startsWith("./"))) {
+    return voice.avatar;
+  }
+  const palette = {
+    Mayor: ["#1e3a5f", "#0f766e"],
+    Adulto: ["#312e81", "#6d28d9"],
+    Joven: ["#701a75", "#db2777"],
+    Adolescente: ["#0c4a6e", "#2563eb"],
+    Niño: ["#9a3412", "#d97706"]
+  };
+  const [c1, c2] = palette[voice.age] || ["#312e81", "#0ea5e9"];
+  const rawName = String(voice.displayNameClean || voice.name || "V").trim();
+  const initials = rawName
+    .split(/\s+/)
+    .slice(0, 2)
+    .map(w => w[0] || "")
+    .join("")
+    .toUpperCase() || "V";
+  return (
+    "data:image/svg+xml," +
+    encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/></linearGradient></defs><rect width="80" height="80" rx="18" fill="url(#g)"/><text x="40" y="50" font-family="Segoe UI,system-ui,sans-serif" font-size="28" font-weight="700" fill="#ffffff" text-anchor="middle">${initials}</text></svg>`
+    )
+  );
 }
 
 // ============================================================================
@@ -117,7 +169,9 @@ function loadLocalUserData() {
     noizApiKey: "",
     hfToken: "",
     customCloneEndpoint: "",
-    exportPreset: "mp3-64"
+    exportPreset: "mp3-64",
+    strictOfflineMode: true,
+    firebaseSyncEnabled: false
   };
 }
 
@@ -141,7 +195,9 @@ function saveLocalUserData() {
       noizApiKey: state.noizApiKey || "",
       hfToken: state.hfToken || "",
       customCloneEndpoint: state.customCloneEndpoint || "",
-      exportPreset: state.exportPreset || "mp3-64"
+      exportPreset: state.exportPreset || "mp3-64",
+      strictOfflineMode: Boolean(state.strictOfflineMode),
+      firebaseSyncEnabled: Boolean(state.firebaseSyncEnabled)
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
   } catch (e) {
@@ -162,6 +218,10 @@ const state = {
   noizApiKey: "",
   hfToken: "",
   customCloneEndpoint: "",
+  localPythonUrl: DEFAULT_LOCAL_PYTHON_URL,
+  localEngineHealth: { online: false, clone_ready: false, device: "cpu", engine_label: "" },
+  strictOfflineMode: true,
+  firebaseSyncEnabled: false,
   selectedVoice: null,
   activeModelId: "v3",
   activeEmotionJson: "",
@@ -243,18 +303,23 @@ function voiceHasLocalReferenceAudio(voice) {
   if (!voice) return false;
   return Boolean(
     voice.hasReferenceAudio ||
+      voice._disk_has_wav ||
       state.vaultVoiceIds.has(voice.id) ||
       (voice.realAudioUrl && (voice.realAudioUrl.startsWith("./") || voice.realAudioUrl.startsWith("/")))
   );
 }
 
 function computeVoiceCloneMode(voice) {
-  const engineMode = document.getElementById("engineModeSelect")?.value || "auto-clone";
+  const engineMode = document.getElementById("engineModeSelect")?.value || "local-offline";
   const hasRealRef = voiceHasLocalReferenceAudio(voice);
+  const localOnline = Boolean(state.localEngineHealth && state.localEngineHealth.online);
   const hasCustomUrl = Boolean(state.customCloneEndpoint && state.customCloneEndpoint.trim());
   const hasNoizKey = Boolean(state.noizApiKey && state.noizApiKey.trim());
 
-  if (engineMode === "browser-onnx" || engineMode === "browser-instant") {
+  if (localOnline && hasRealRef && (engineMode === "local-offline" || engineMode === "auto-clone")) {
+    return "active";
+  }
+  if (state.strictOfflineMode || engineMode === "local-offline" || engineMode === "browser-onnx" || engineMode === "browser-instant") {
     return "offline";
   }
   if ((engineMode === "auto-clone" || engineMode === "zeroshot-cloud") && hasRealRef) {
@@ -269,30 +334,124 @@ function computeVoiceCloneMode(voice) {
 function refreshActiveVoiceCloneBadge() {
   const studioBadge = document.getElementById("activeCloneStatusBadge");
   const clonerBadge = document.getElementById("clonerModeStatusBadge");
-  const engineMode = document.getElementById("engineModeSelect")?.value || "auto-clone";
+  const localOnline = Boolean(state.localEngineHealth && state.localEngineHealth.online);
   const hasRealRef = voiceHasLocalReferenceAudio(state.selectedVoice);
   const studioMode = computeVoiceCloneMode(state.selectedVoice);
 
-  let studioLabel = "🟣 Modo Offline Piper (Sin audio de referencia)";
-  if (studioMode === "active") {
+  let studioLabel = "🔵 Modo 100% Offline Local (Piper ONNX en tu PC)";
+  if (localOnline && hasRealRef) {
+    studioLabel = `🟢 Motor Local Offline Conectado (100% en tu PC · ${String(state.localEngineHealth.device || "CPU").toUpperCase()})`;
+  } else if (studioMode === "active") {
     studioLabel = state.customCloneEndpoint
       ? "🟢 Clon Real Activo (Motor Propio)"
-      : state.noizApiKey
-      ? "🟢 Clon Real Activo (Noiz v3 / Chatterbox ES)"
-      : "🟢 Clon Real Zero-Shot Activo (Chatterbox ES IA)";
-  } else if (engineMode === "browser-onnx" && hasRealRef) {
-    studioLabel = "🟣 Modo Offline Piper (NO clona timbre real)";
+      : "🟢 Clon Real Activo (Modo Híbrido)";
+  } else if (state.strictOfflineMode) {
+    studioLabel = "🔒 100% Offline Local (Piper ONNX · Sin Internet)";
   }
 
   updateCloneStatusBadge(studioBadge, studioMode, studioLabel);
 
   updateCloneStatusBadge(
     clonerBadge,
-    "active",
-    state.customCloneEndpoint
-      ? "🟢 Clon Real Activo (Motor Propio)"
-      : "🟢 Clon Real Zero-Shot IA Activo (Chatterbox ES)"
+    localOnline ? "active" : "offline",
+    localOnline
+      ? "🟢 Motor Local Offline Conectado (100% en tu PC)"
+      : "🔒 100% Offline Local (Guarda en IndexedDB / Disco)"
   );
+}
+
+async function refreshLocalOfflineEngineStatus(loadDiskVoices = false) {
+  const dotEl = document.getElementById("localEngineStatusDot");
+  const titleEl = document.getElementById("localEngineStatusTitle");
+  const subEl = document.getElementById("localEngineStatusSub");
+  const health = await checkLocalOfflineEngineHealth(state.localPythonUrl);
+  state.localEngineHealth = health;
+
+  if (health && health.online) {
+    if (dotEl) {
+      dotEl.classList.add("online");
+      dotEl.style.background = "#22c55e";
+    }
+    if (titleEl) titleEl.textContent = "🟢 Motor Local Offline Conectado (100% en tu PC)";
+    if (subEl) {
+      const hw = health.gpu_name ? `GPU ${health.gpu_name}` : `CPU (${health.device || "cpu"})`;
+      const cloneStatus = health.clone_ready ? "F5-TTS/XTTS listo" : "Pendiente descargar modelos";
+      subEl.textContent = `${cloneStatus} · ${hw} · ${health.saved_voices_count || 0} voces en ./voces_guardadas/`;
+    }
+    if (loadDiskVoices) {
+      await syncVoicesFromLocalDisk();
+    }
+  } else {
+    if (dotEl) {
+      dotEl.classList.remove("online");
+      dotEl.style.background = "#38bdf8";
+    }
+    if (titleEl) titleEl.textContent = "🔒 Modo 100% Offline Local";
+    if (subEl) {
+      subEl.textContent =
+        "Navegador Offline (Piper ONNX ./modelos_locales/) · Ejecuta iniciar_estudio_offline.bat para activar F5-TTS en 127.0.0.1:7860";
+    }
+  }
+
+  refreshActiveVoiceCloneBadge();
+  refreshTextMetricsAndEstimates();
+}
+
+async function syncVoicesFromLocalDisk() {
+  const diskProfiles = await listVoicesFromLocalDisk(state.localPythonUrl);
+  if (!Array.isArray(diskProfiles) || diskProfiles.length === 0) return;
+
+  let addedOrUpdated = 0;
+  for (const rawProf of diskProfiles) {
+    try {
+      const { entries } = parseAndValidateVoiceProfileJson(rawProf);
+      for (const { voice } of entries) {
+        if (rawProf._disk_has_wav) {
+          voice._disk_has_wav = true;
+          voice._disk_audio_url = rawProf._disk_audio_url || `${state.localPythonUrl}/voice_audio_disk/${voice.id}`;
+          voice.hasReferenceAudio = true;
+        }
+        const cIdx = state.customVoices.findIndex(v => v.id === voice.id);
+        if (cIdx >= 0) state.customVoices[cIdx] = { ...state.customVoices[cIdx], ...voice };
+        else state.customVoices.unshift(voice);
+
+        const aIdx = state.voices.findIndex(v => v.id === voice.id);
+        if (aIdx >= 0) state.voices[aIdx] = { ...state.voices[aIdx], ...voice };
+        else state.voices.unshift(voice);
+        addedOrUpdated++;
+      }
+    } catch (_) {}
+  }
+
+  if (addedOrUpdated > 0) {
+    saveLocalUserData();
+    const totalEl = document.getElementById("navTotalVoicesCount");
+    if (totalEl) totalEl.textContent = state.voices.length;
+    renderVoiceModal();
+  }
+}
+
+async function persistVoiceToDiskIfOnline(voice, refBlob = null) {
+  if (!state.localEngineHealth || !state.localEngineHealth.online || !voice) return;
+  try {
+    let blobToSave = refBlob;
+    if (!blobToSave) {
+      const rec = await getReferenceAudioFromVault(voice.id);
+      if (rec && rec.blob) blobToSave = rec.blob;
+    }
+    const schemaObj = await serializeVoiceToSchemaV1(voice, null, false);
+    const res = await saveVoiceToLocalDisk({
+      baseUrl: state.localPythonUrl,
+      profile: schemaObj,
+      refAudioBlob: blobToSave
+    });
+    if (res && res.has_disk_wav) {
+      voice._disk_has_wav = true;
+      voice._disk_audio_url = `${state.localPythonUrl}/voice_audio_disk/${voice.id}`;
+    }
+  } catch (err) {
+    console.info("[Disco local] Aviso guardando voz en ./voces_guardadas/:", err.message);
+  }
 }
 
 function parseHz(pitchStr) {
@@ -322,10 +481,13 @@ function triggerBlobDownload(blobOrUrl, filename) {
 // ============================================================================
 async function syncToFirestore(updatedVoice = null) {
   saveLocalUserData();
-  if (!currentUser || !db) return;
+  if (updatedVoice && updatedVoice.isCustom) {
+    persistVoiceToDiskIfOnline(updatedVoice).catch(() => {});
+  }
+  if (!state.firebaseSyncEnabled || !currentUser || !db || !fbSdk) return;
   try {
-    await setDoc(
-      doc(db, "users", currentUser.uid),
+    await fbSdk.setDoc(
+      fbSdk.doc(db, "users", currentUser.uid),
       {
         email: currentUser.email || "",
         displayName: currentUser.displayName || "",
@@ -339,8 +501,8 @@ async function syncToFirestore(updatedVoice = null) {
     );
 
     if (updatedVoice && updatedVoice.id) {
-      await setDoc(
-        doc(db, "users", currentUser.uid, "voices", updatedVoice.id),
+      await fbSdk.setDoc(
+        fbSdk.doc(db, "users", currentUser.uid, "voices", updatedVoice.id),
         {
           id: updatedVoice.id,
           name: updatedVoice.name,
@@ -366,21 +528,24 @@ async function syncToFirestore(updatedVoice = null) {
       );
     }
   } catch (e) {
-    console.warn("Firestore sync info:", e.message);
+    console.info("Firestore sync info:", e.message);
   }
 }
 
 async function deleteVoiceFromFirestore(voiceId) {
-  if (!currentUser || !db) return;
+  if (state.localEngineHealth && state.localEngineHealth.online) {
+    deleteVoiceFromLocalDisk(state.localPythonUrl, voiceId).catch(() => {});
+  }
+  if (!state.firebaseSyncEnabled || !currentUser || !db || !fbSdk) return;
   try {
-    await deleteDoc(doc(db, "users", currentUser.uid, "voices", voiceId));
+    await fbSdk.deleteDoc(fbSdk.doc(db, "users", currentUser.uid, "voices", voiceId));
   } catch (_) {}
 }
 
 async function loadFromFirestore(uid) {
-  if (!db) return;
+  if (!state.firebaseSyncEnabled || !db || !fbSdk) return;
   try {
-    const snap = await getDoc(doc(db, "users", uid));
+    const snap = await fbSdk.getDoc(fbSdk.doc(db, "users", uid));
     if (snap.exists()) {
       const data = snap.data();
       if (Array.isArray(data.favorites)) {
@@ -405,9 +570,8 @@ async function loadFromFirestore(uid) {
       }
     }
 
-    // Also load subcollection users/{uid}/voices
     try {
-      const voicesSnap = await getDocs(collection(db, "users", uid, "voices"));
+      const voicesSnap = await fbSdk.getDocs(fbSdk.collection(db, "users", uid, "voices"));
       const existingMap = new Map(state.voices.map(v => [v.id, v]));
       voicesSnap.forEach(vDoc => {
         const vd = vDoc.data();
@@ -425,25 +589,25 @@ async function loadFromFirestore(uid) {
     renderVoiceModal();
     refreshActiveVoiceCloneBadge();
   } catch (e) {
-    console.warn("Firestore read info:", e.message);
+    console.info("Firestore read info:", e.message);
   }
 }
 
-function setupFirebaseAuth() {
+let firebaseObserverBound = false;
+function bindFirebaseAuthObserver() {
+  if (firebaseObserverBound || !auth || !fbSdk) return;
+  firebaseObserverBound = true;
   const btnLogin = document.getElementById("btnGoogleLogin");
   const profileChip = document.getElementById("userProfileChip");
   const avatarImg = document.getElementById("userAvatarImg");
   const nameLabel = document.getElementById("userNameLabel");
-  const btnLogout = document.getElementById("btnLogout");
 
-  if (!auth) return;
-
-  onAuthStateChanged(auth, user => {
+  fbSdk.onAuthStateChanged(auth, user => {
     currentUser = user;
     if (user) {
       btnLogin.classList.add("hidden");
       profileChip.classList.remove("hidden");
-      avatarImg.src = user.photoURL || "https://noiz.ai/resource/img/tts/final_es_podcast_open.webp";
+      avatarImg.src = (!state.strictOfflineMode && user.photoURL) ? user.photoURL : DEFAULT_LOCAL_SVG_AVATAR;
       nameLabel.textContent = user.displayName || user.email || "Usuario";
       loadFromFirestore(user.uid);
     } else {
@@ -451,22 +615,35 @@ function setupFirebaseAuth() {
       profileChip.classList.add("hidden");
     }
   });
+}
 
-  btnLogin.addEventListener("click", async () => {
+function setupFirebaseAuth() {
+  const btnLogin = document.getElementById("btnGoogleLogin");
+  const btnLogout = document.getElementById("btnLogout");
+  const authContainer = document.getElementById("authContainer");
+  if (authContainer) {
+    authContainer.classList.toggle("hidden", !state.firebaseSyncEnabled);
+  }
+
+  btnLogin?.addEventListener("click", async () => {
+    const ok = await ensureFirebaseLoadedIfEnabled();
+    if (!ok || !auth || !fbSdk) {
+      showToast("Activa primero 'Sync Firebase (Opcional · Internet)' y verifica tu conexión.");
+      return;
+    }
     try {
-      const provider = new GoogleAuthProvider();
-      const result = await signInWithPopup(auth, provider);
+      const provider = new fbSdk.GoogleAuthProvider();
+      const result = await fbSdk.signInWithPopup(auth, provider);
       showToast(`¡Bienvenido ${result.user.displayName || result.user.email}! Conectado a dbaeztts.`);
       await syncToFirestore();
     } catch (err) {
-      console.error("Google Auth error:", err);
-      showToast("Autoriza tu dominio (dbaezh78.github.io / tts.laantillana.com) en Firebase Console > Authentication > Settings.");
+      showToast("Autoriza tu dominio en Firebase Console > Authentication > Settings.");
     }
   });
 
-  btnLogout.addEventListener("click", async () => {
-    await signOut(auth);
-    showToast("Sesión cerrada. Tus voces clonadas siguen guardadas en tu navegador.");
+  btnLogout?.addEventListener("click", async () => {
+    if (auth && fbSdk) await fbSdk.signOut(auth);
+    showToast("Sesión cerrada. Tus voces locales siguen guardadas en IndexedDB y ./voces_guardadas/.");
   });
 }
 
@@ -487,7 +664,7 @@ function applyVoiceOverridesToCatalog() {
 
 async function initCatalog() {
   try {
-    const res = await fetch("./catalog.json?v=3.6", { cache: "no-store" });
+    const res = await fetch("./catalog.json?v=3.7", { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status} al cargar catalog.json`);
     const data = await res.json();
 
@@ -500,7 +677,19 @@ async function initCatalog() {
     state.hfToken = localUD.hfToken || "";
     state.customCloneEndpoint = localUD.customCloneEndpoint || "";
     state.exportPreset = localUD.exportPreset || "mp3-64";
+    state.strictOfflineMode = localUD.strictOfflineMode !== undefined ? Boolean(localUD.strictOfflineMode) : true;
+    state.firebaseSyncEnabled = Boolean(localUD.firebaseSyncEnabled);
     state.outputFormat = (EXPORT_PRESETS[state.exportPreset] || EXPORT_PRESETS["mp3-64"]).ext;
+
+    const chkOffline = document.getElementById("chkStrictOfflineMode");
+    const chkFb = document.getElementById("chkEnableFirebaseSync");
+    const authCont = document.getElementById("authContainer");
+    if (chkOffline) chkOffline.checked = state.strictOfflineMode;
+    if (chkFb) chkFb.checked = state.firebaseSyncEnabled;
+    if (authCont) authCont.classList.toggle("hidden", !state.firebaseSyncEnabled);
+    if (state.firebaseSyncEnabled) {
+      ensureFirebaseLoadedIfEnabled();
+    }
 
     const exportSelect = document.getElementById("exportQualitySelect");
     if (exportSelect) exportSelect.value = state.exportPreset;
@@ -541,6 +730,7 @@ async function initCatalog() {
     refreshActiveVoiceCloneBadge();
     refreshTextMetricsAndEstimates();
     await checkSavedBookCheckpoint();
+    await refreshLocalOfflineEngineStatus(true);
   } catch (err) {
     console.error("Failed to load catalog.json:", err);
     showToast("Error cargando catalog.json: " + err.message);
@@ -621,7 +811,8 @@ function selectActiveVoice(voice, closeAfter = true) {
   const spec = resolvePiperVoiceSpec(voice);
   const piperMeta = PIPER_MODELS[spec.modelId];
 
-  document.getElementById("currentVoiceAvatar").src = voice.avatar;
+  const safeAvatar = getOfflineSafeAvatar(voice);
+  document.getElementById("currentVoiceAvatar").src = safeAvatar;
   document.getElementById("currentVoiceName").textContent = voice.name;
   document.getElementById("currentVoiceIdBadge").textContent = voice.cloned_voice_id
     ? `CLON: ${voice.cloned_voice_id}`
@@ -630,14 +821,18 @@ function selectActiveVoice(voice, closeAfter = true) {
   document.getElementById("currentVoiceGenderBadge").textContent = voice.gender || "Femenino";
   document.getElementById("currentVoiceSubtitle").textContent = voice.subtitle || `${voice.age} · ${voice.gender}`;
 
-  document.getElementById("inspectorVoiceImg").src = voice.avatar;
+  document.getElementById("inspectorVoiceImg").src = safeAvatar;
   document.getElementById("inspectorVoiceName").textContent = voice.name;
   document.getElementById("inspectorVoiceTags").textContent = `${voice.age} · ${voice.gender} · ${(voice.styles || []).join(", ")}`;
 
   const hasRef = voiceHasLocalReferenceAudio(voice);
-  document.getElementById("activeSpeakerEngineLabel").textContent = hasRef
-    ? `🧬 Clon Real Zero-Shot Activo (Chatterbox ES · Referencia Real Lista)`
-    : `🧠 Motor Autónomo: ${piperMeta ? piperMeta.name : spec.modelId}${spec.speakerId ? " (F)" : ""}`;
+  const localOnline = Boolean(state.localEngineHealth && state.localEngineHealth.online);
+  document.getElementById("activeSpeakerEngineLabel").textContent =
+    localOnline && hasRef
+      ? `🟢 Motor Local Offline Conectado (127.0.0.1:7860 · Clonación 100% en tu PC)`
+      : hasRef
+      ? `🔒 Modo Local Offline (Referencia lista · Piper ./modelos_locales/)`
+      : `🧠 Motor Local Piper: ${piperMeta ? piperMeta.name : spec.modelId}${spec.speakerId ? " (F)" : ""}`;
 
   const hz = parseHz(voice.pitch);
   const pct = parsePct(voice.rate);
@@ -735,7 +930,7 @@ function renderVoiceModal() {
       .map(
         v => `
       <div class="noiz-featured-card" data-voice-id="${v.id}">
-        <img src="${v.featuredImage || v.avatar}" alt="${v.name}" loading="lazy" onerror="this.src='https://noiz.ai/resource/img/tts/voice_clone_poster_1.jpg'" />
+        <img src="${state.strictOfflineMode ? getOfflineSafeAvatar(v) : (v.featuredImage || v.avatar)}" alt="${v.name}" loading="lazy" />
         <div class="noiz-featured-overlay">
           <button class="featured-use-btn" data-action="use" data-voice-id="${v.id}">Usar voz</button>
           <button class="featured-play-btn" data-action="preview" data-voice-id="${v.id}" title="Escuchar muestra">
@@ -795,7 +990,7 @@ function renderVoiceCardHTML(v) {
     <div class="noiz-voice-card" data-voice-id="${v.id}">
       <div class="voice-card-left">
         <div class="voice-avatar-box ${isPlaying ? "playing" : ""}" data-action="preview" data-voice-id="${v.id}" title="Escuchar muestra original / referencia">
-          <img src="${v.avatar}" alt="${v.name}" loading="lazy" onerror="this.src='https://noiz.ai/resource/img/tts/voice_clone_poster_2.jpg'" />
+          <img src="${getOfflineSafeAvatar(v)}" alt="${v.name}" loading="lazy" />
           <div class="voice-play-overlay">${isPlaying ? "⏹" : "▶"}</div>
         </div>
         <div class="voice-meta">
@@ -846,7 +1041,15 @@ async function resolveReferenceBlobForVoice(voice, overrideBlob = null) {
     return vaultRec.blob;
   }
 
-  // 2. If voice has a relative local sample (like Don Rafael or Coco!), fetch it as a Blob
+  // 2. Check local disk vault (./voces_guardadas/<id>.wav via http://127.0.0.1:7860)
+  if (voice._disk_audio_url && state.localEngineHealth && state.localEngineHealth.online) {
+    try {
+      const dr = await fetch(voice._disk_audio_url, { cache: "no-store" });
+      if (dr.ok) return await dr.blob();
+    } catch (_) {}
+  }
+
+  // 3. Local relative sample (like ./voces_descargadas/voz_biblia_don_david_ref.mp3)
   if (voice.realAudioUrl && (voice.realAudioUrl.startsWith("./") || voice.realAudioUrl.startsWith("/"))) {
     try {
       const r = await fetch(voice.realAudioUrl);
@@ -869,7 +1072,7 @@ async function synthesizeVoiceAudio({
   overrideClonedId = null,
   onStatusUpdate = null
 }) {
-  const engineMode = document.getElementById("engineModeSelect")?.value || "auto-clone";
+  const engineMode = document.getElementById("engineModeSelect")?.value || "local-offline";
   const speed = Number((1 + ratePct / 100).toFixed(2));
   const similarityEnh = document.getElementById("chkSimilarityEnh")?.checked ?? true;
   const trimSilence = document.getElementById("chkTrimSilence")?.checked ?? false;
@@ -887,10 +1090,45 @@ async function synthesizeVoiceAudio({
   setFallbackNotice(false);
 
   // =========================================================================
-  // 1.ª PRIORIDAD: API Key Oficial de Noiz.ai (Natural Fidelity-v3 + similarity_enh: true)
-  // Recorta automáticamente el audio de referencia a 15s WAV Mono 24kHz, sube/reutiliza voice_id
+  // 0. PRIORIDAD ABSOLUTA LOCAL: Servidor Python Zero-Shot en tu PC (http://127.0.0.1:7860)
+  // 100% Offline, F5-TTS Español / XTTS-v2, cero internet!
   // =========================================================================
-  if ((engineMode === "auto-clone" || engineMode === "noiz-cloud") && state.noizApiKey && (clonedVoiceId || refBlob)) {
+  let localPythonAttempted = false;
+  if (
+    (engineMode === "local-offline" || engineMode === "auto-clone") &&
+    refBlob &&
+    state.localEngineHealth &&
+    state.localEngineHealth.online &&
+    state.localEngineHealth.clone_ready
+  ) {
+    localPythonAttempted = true;
+    try {
+      if (onStatusUpdate) onStatusUpdate("cloning", "⏳ Clonando timbre 100% local en tu PC (F5-TTS / XTTS)...");
+      const res = await synthesizeWithLocalPythonServer({
+        baseUrl: state.localPythonUrl,
+        refAudioBlob: refBlob,
+        refText,
+        targetText: text,
+        speed,
+        language: (voice && voice.language) || "es",
+        pausePeriodSec: (voice && voice.sentencePauseSec) || 0.45,
+        pauseParagraphSec: (voice && voice.paragraphPauseSec) || 0.85
+      });
+      if (onStatusUpdate) onStatusUpdate("active", "🟢 Motor Local Offline Conectado (100% en tu PC)");
+      return res;
+    } catch (err) {
+      console.info("[Motor Local 7860]", err.message);
+    }
+  }
+
+  // =========================================================================
+  // MODO ESTRICTO 100% OFFLINE: Cero llamadas a noiz.ai / huggingface.co / Spaces!
+  // =========================================================================
+  const allowCloudEngines = !state.strictOfflineMode && engineMode !== "local-offline" && engineMode !== "browser-onnx";
+  let externalZeroShotUnavailable = false;
+
+  // 1.ª PRIORIDAD NUBE (solo si el usuario desactivó Modo Offline Estricto): API Key Noiz.ai
+  if (allowCloudEngines && (engineMode === "auto-clone" || engineMode === "noiz-cloud") && state.noizApiKey && (clonedVoiceId || refBlob)) {
     try {
       let activeClonedId = voice?.cloned_voice_id || (overrideRefBlob ? null : clonedVoiceId);
       if (!activeClonedId && refBlob) {
@@ -939,11 +1177,11 @@ async function synthesizeVoiceAudio({
     }
   }
 
-  // =========================================================================
-  // 2.ª PRIORIDAD: Motor Zero-Shot Externo (Endpoint propio del usuario o Spaces Gradio)
-  // =========================================================================
-  let externalZeroShotUnavailable = false;
-  if ((engineMode === "auto-clone" || engineMode === "custom-zeroshot") && state.customCloneEndpoint && refBlob) {
+  // 2.ª PRIORIDAD: Motor Zero-Shot propio configurado (localhost / LAN permitido incluso en offline!)
+  const isCustomLocalUrl =
+    state.customCloneEndpoint &&
+    /^https?:\/\/(127\.0\.0\.1|localhost|192\.168\.|10\.)/i.test(state.customCloneEndpoint.trim());
+  if ((allowCloudEngines || isCustomLocalUrl) && (engineMode === "auto-clone" || engineMode === "custom-zeroshot") && state.customCloneEndpoint && refBlob) {
     try {
       if (onStatusUpdate) onStatusUpdate("cloning", "⏳ Clonando timbre vía Motor Propio (15s WAV 24kHz)...");
       const res = await synthesizeWithCustomZeroShotEndpoint({
@@ -966,7 +1204,8 @@ async function synthesizeVoiceAudio({
     }
   }
 
-  if ((engineMode === "auto-clone" || engineMode === "zeroshot-cloud" || engineMode === "noiz-cloud") && refBlob) {
+  // Spaces remotos SOLO si el usuario desactivó Modo Offline Estricto y eligió modo híbrido con nube
+  if (allowCloudEngines && (engineMode === "auto-clone" || engineMode === "noiz-cloud") && refBlob) {
     try {
       const res = await synthesizeWithZeroShotCloudSpaces({
         refAudioBlob: refBlob,
@@ -983,68 +1222,24 @@ async function synthesizeVoiceAudio({
     } catch (err) {
       const cleanMsg = err && err.message ? err.message : "Space externo saturado o en reposo";
       console.info("[Zero-Shot Cloud]", cleanMsg);
-      if (engineMode === "zeroshot-cloud") {
-        throw new Error(`${cleanMsg}. Puedes conectar tu API Key de Noiz.ai o pegar un token gratis de HuggingFace en Ajustes.`);
-      }
       externalZeroShotUnavailable = true;
     }
   }
 
-  // Optional local Node server (only if explicitly selected)
-  if (engineMode === "local-proxy") {
-    try {
-      const res = await fetch("http://localhost:3000/api/tts/synthesize", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text,
-          voiceId: voice.id,
-          noizVoiceId: clonedVoiceId,
-          voiceName: voice.name,
-          shortName: voice.shortName,
-          pitch: `${pitchHz >= 0 ? "+" : ""}${pitchHz}Hz`,
-          rate: `${ratePct >= 0 ? "+" : ""}${ratePct}%`,
-          speed,
-          modelId: state.activeModelId,
-          emo: state.activeEmotionJson,
-          dspProfile,
-          similarityEnh,
-          trimSilence,
-          apiKey: state.noizApiKey || ""
-        })
-      });
-      const data = await res.json();
-      if (res.ok && data.audioUrl) {
-        const fullUrl = data.audioUrl.startsWith("http") ? data.audioUrl : `http://localhost:3000${data.audioUrl}`;
-        const audioResp = await fetch(fullUrl);
-        return {
-          blob: await audioResp.blob(),
-          ext: fullUrl.endsWith(".wav") ? "wav" : "mp3",
-          engineLabel: `Servidor Local (${data.usedEngine || "Node"})`,
-          mode: "active"
-        };
-      }
-    } catch (_) {
-      showToast("Servidor local (puerto 3000) apagado → cambiando a Modo Offline DSP en Navegador.");
-    }
-  }
+  // =========================================================================
+  // RESPALDO LOCAL INMEDIATO: Piper ONNX desde ./modelos_locales/piper/ (SIN INTERNET)
+  // =========================================================================
+  const discreteMsg = state.strictOfflineMode
+    ? localPythonAttempted
+      ? "ℹ️ Motor Python 7860 ocupado; usando voz neuronal local Piper calibrada (alta claridad · 100% offline)"
+      : "ℹ️ Modo 100% Offline Local: usando voz neuronal local Piper calibrada (ejecuta iniciar_estudio_offline.bat para clonación F5-TTS en tu PC)"
+    : "ℹ️ Motor Zero-Shot externo no disponible; usando voz neuronal local calibrada (alta claridad)";
 
-  // =========================================================================
-  // 3.ª PRIORIDAD: Voz Neuronal Local Calibrada (ALTA CLARIDAD · CERO DISTORSIÓN)
-  // Speed 0.91x, pitch 0Hz nativo (sin deformación de formantes), EQ suave 180Hz +2dB & 8500Hz LP
-  // =========================================================================
-  const discreteMsg = "ℹ️ Motor Zero-Shot externo no disponible; usando voz neuronal local calibrada (alta claridad)";
-  if (externalZeroShotUnavailable) {
+  if (externalZeroShotUnavailable || (refBlob && (!state.localEngineHealth || !state.localEngineHealth.online || !state.localEngineHealth.clone_ready))) {
     setFallbackNotice(true, discreteMsg);
-    showToast(discreteMsg);
   }
   if (onStatusUpdate) {
-    onStatusUpdate(
-      "offline",
-      externalZeroShotUnavailable
-        ? "🔵 Voz Neuronal Local Calibrada (Alta Claridad)"
-        : "🟣 Modo Offline Neuronal Local (Piper ONNX)"
-    );
+    onStatusUpdate("offline", "🔒 Voz Neuronal Local Calibrada (Piper ONNX · 100% Offline)");
   }
 
   const spec = resolvePiperVoiceSpec(voice);
@@ -1053,17 +1248,18 @@ async function synthesizeVoiceAudio({
   const result = await synthesizeInBrowser({
     text,
     voice,
-    pitchHz: externalZeroShotUnavailable ? 0 : pitchHz,
-    ratePct: externalZeroShotUnavailable ? (ratePct === 0 ? -9 : ratePct) : ratePct,
-    dspProfile: externalZeroShotUnavailable ? "clean_fallback" : dspProfile,
-    emotionalIntensity: externalZeroShotUnavailable ? 0.55 : emoIntensity,
-    acousticProfile: externalZeroShotUnavailable ? null : (voice && voice.acousticProfile ? voice.acousticProfile : null),
-    cleanFallback: externalZeroShotUnavailable,
+    pitchHz: 0,
+    ratePct: ratePct === 0 ? -9 : ratePct,
+    dspProfile: voice && voice.dspEq ? "custom_eq" : dspProfile === "natural" ? "clean_fallback" : dspProfile,
+    emotionalIntensity: Math.min(0.6, emoIntensity),
+    acousticProfile: null,
+    cleanFallback: !(voice && voice.dspEq),
+    allowRemoteDownload: !state.strictOfflineMode,
     onProgress: prog => {
       if (!prog.cached) {
         setEngineProgress(
           true,
-          `🧠 Descargando modelo neuronal ${meta ? meta.name : spec.modelId} (${prog.loadedMB} / ${prog.totalMB} MB)...`,
+          `🧠 Cargando modelo neuronal local ${meta ? meta.name : spec.modelId} (${prog.loadedMB} / ${prog.totalMB} MB)...`,
           prog.percent
         );
       }
@@ -1076,9 +1272,7 @@ async function synthesizeVoiceAudio({
   return {
     blob: result.blob,
     ext: "wav",
-    engineLabel: externalZeroShotUnavailable
-      ? `Voz Neuronal Local Calibrada · Alta Claridad (${spec.modelId})`
-      : `Voz Neuronal Local (${spec.modelId})`,
+    engineLabel: `Voz Neuronal Local Calibrada · 100% Offline (${spec.modelId})`,
     mode: "offline"
   };
 }
@@ -1112,7 +1306,9 @@ async function previewVoice(voice, forceSynthesize = false) {
       } catch (_) {}
     }
 
-    const candidateUrls = [voice.realAudioUrl, voice.fallbackAudioUrl].filter(Boolean);
+    const candidateUrls = [voice._disk_audio_url, voice.realAudioUrl, voice.fallbackAudioUrl]
+      .filter(Boolean)
+      .filter(u => !state.strictOfflineMode || u.startsWith("./") || u.startsWith("/") || u.startsWith("http://127.0.0.1") || u.startsWith("http://localhost"));
     if (candidateUrls.length > 0) {
       showToast(`🔊 Reproduciendo muestra original de "${voice.name}"...`);
       for (const url of candidateUrls) {
@@ -1349,12 +1545,13 @@ Fíate del Señor de todo tu corazón, y no te apoyes en tu propia prudencia. Re
 Bienaventurado el hombre que halla la sabiduría, y que obtiene la inteligencia; porque su ganancia es mejor que la ganancia de la plata, y sus frutos más que el oro fino.`;
 
 function getSmartChunkOptionsForVoice(voice) {
-  const isZeroShot = computeVoiceCloneMode(voice || state.selectedVoice) === "active";
+  const localOnline = Boolean(state.localEngineHealth && state.localEngineHealth.online && state.localEngineHealth.clone_ready);
+  const isCloudZeroShot = !state.strictOfflineMode && !localOnline && computeVoiceCloneMode(voice || state.selectedVoice) === "active";
   return {
-    targetChunkChars: isZeroShot ? 235 : 1100,
-    maxChunkChars: isZeroShot ? 260 : 1450,
+    targetChunkChars: localOnline ? 420 : isCloudZeroShot ? 235 : 1000,
+    maxChunkChars: localOnline ? 520 : isCloudZeroShot ? 260 : 1250,
     chapterPauseSec: 0.85,
-    paragraphPauseSec: (voice && voice.paragraphPauseSec) || 0.45
+    paragraphPauseSec: (voice && voice.paragraphPauseSec) || 0.42
   };
 }
 
@@ -1712,10 +1909,7 @@ function buildDraftVoiceFromModal() {
     age,
     styles: [dspProfile === "warm_elder" || dspProfile === "warm" ? "Cálido" : "Natural"],
     category: "custom",
-    avatar:
-      age === "Mayor" && gender === "Masculino"
-        ? "https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=240&auto=format&fit=crop&q=80"
-        : "https://noiz.ai/resource/img/tts/voice_clone_poster_1.jpg",
+    avatar: DEFAULT_LOCAL_SVG_AVATAR,
     realAudioUrl: null,
     hasReferenceAudio: Boolean(isCloneMode && state.pendingClone && state.pendingClone.wavBlob),
     refText: document.getElementById("cloneRefTranscriptInput")?.value.trim() || "",
@@ -2017,7 +2211,7 @@ function renderDialogueBlocks() {
     <div class="dialogue-item-card" data-dlg-idx="${idx}">
       <div class="dialogue-item-header">
         <div class="dialogue-item-voice" data-change-dlg-voice="${idx}" title="Cambiar la voz de este interlocutor">
-          <img src="${b.voice.avatar}" alt="${b.voice.name}" onerror="this.src='https://noiz.ai/resource/img/tts/voice_clone_poster_3.jpg'" />
+          <img src="${getOfflineSafeAvatar(b.voice)}" alt="${b.voice.name}" />
           <div>
             <strong style="font-size:0.86rem;">Párrafo #${idx + 2}: ${b.voice.name}</strong>
             <div style="font-size:0.72rem; color:#9ea3b5;">${b.voice.age} · ${b.voice.gender} ▾</div>
@@ -2376,7 +2570,7 @@ async function startBrowserModelPrefetch(modelId) {
         totalMB: prog.totalMB
       };
       renderDownloadableModels();
-    });
+    }, !state.strictOfflineMode);
     state.modelDownloadProgress[modelId] = { status: "completed", percent: 100 };
     await refreshCachedModelsStatus();
     renderDownloadableModels();
@@ -2632,13 +2826,49 @@ async function importVoiceProfilesFromJsonInput(rawJsonStr) {
 // 15. EVENT LISTENERS
 // ============================================================================
 document.addEventListener("DOMContentLoaded", () => {
-  // Register Service Worker v3.6 so GitHub Pages & IIS purge stale caches immediately
-  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
-    navigator.serviceWorker.register("./sw.js?v=3.6").catch(() => {});
+  // Register Service Worker v3.7 so local web server, IIS & GitHub Pages stay fresh offline
+  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+    navigator.serviceWorker.register("./sw.js?v=3.7").catch(() => {});
   }
 
   setupFirebaseAuth();
   initCatalog();
+
+  // Offline / Local Engine & Optional Firebase Sync Controls
+  document.getElementById("btnRecheckLocalEngine")?.addEventListener("click", async () => {
+    await refreshLocalOfflineEngineStatus(true);
+    showToast(
+      state.localEngineHealth.online
+        ? "🟢 Motor Local Offline Conectado en http://127.0.0.1:7860"
+        : "🔵 Motor Python 7860 apagado. Ejecuta iniciar_estudio_offline.bat o usa Piper local."
+    );
+  });
+
+  document.getElementById("chkStrictOfflineMode")?.addEventListener("change", e => {
+    state.strictOfflineMode = Boolean(e.target.checked);
+    saveLocalUserData();
+    refreshActiveVoiceCloneBadge();
+    renderVoiceModal();
+    if (state.selectedVoice) selectActiveVoice(state.selectedVoice, false);
+    showToast(
+      state.strictOfflineMode
+        ? "🔒 Modo 100% Offline Local ACTIVADO (cero llamadas externas)."
+        : "🌐 Modo Híbrido con Internet habilitado (Noiz API / Spaces / modelos remotos disponibles)."
+    );
+  });
+
+  document.getElementById("chkEnableFirebaseSync")?.addEventListener("change", async e => {
+    state.firebaseSyncEnabled = Boolean(e.target.checked);
+    saveLocalUserData();
+    const authCont = document.getElementById("authContainer");
+    if (authCont) authCont.classList.toggle("hidden", !state.firebaseSyncEnabled);
+    if (state.firebaseSyncEnabled) {
+      const ok = await ensureFirebaseLoadedIfEnabled();
+      if (ok) showToast("☁️ Sincronización Firebase habilitada. Pulsa 'Acceder con Google' si deseas sincronizar.");
+    } else {
+      showToast("🔒 Sincronización Firebase desactivada (almacenamiento 100% local).");
+    }
+  });
 
   document.getElementById("btnDismissFallbackNotice")?.addEventListener("click", () => {
     document.getElementById("fallbackInfoNotice")?.classList.add("hidden");

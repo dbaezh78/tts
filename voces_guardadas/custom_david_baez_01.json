@@ -1,0 +1,36 @@
+{
+  "schema_version": "dbaeztts-voice-v1",
+  "id": "custom_david_baez_01",
+  "name": "David Báez · Voz Natural y Cálida",
+  "category": "Adulto",
+  "gender": "Masculino",
+  "accent": "es-ES",
+  "description": "Voz masculina natural, cálida y cercana con dicción clara para narraciones, presentaciones y lecturas bíblicas.",
+  "tags": ["Cálido", "Natural", "Claro", "Narrativo"],
+  "engine_config": {
+    "preferred_engine": "local-offline",
+    "base_neural_voice": "es-ES-AlvaroNeural",
+    "piper_model_id": "es_ES-davefx-medium",
+    "noiz_voice_id": "",
+    "speed": 0.96,
+    "pitch_hz": 0,
+    "emotion": "Serena",
+    "emotion_intensity": 0.6,
+    "pause_period_sec": 0.4,
+    "pause_paragraph_sec": 0.75
+  },
+  "dsp_eq": {
+    "preset_name": "Cabina Cálida Estudio",
+    "low_shelf_hz": 180,
+    "low_shelf_db": 2.0,
+    "presence_hz": 2800,
+    "presence_db": 1.5,
+    "lowpass_hz": 8500
+  },
+  "cloning_reference": {
+    "ref_text": "",
+    "ref_audio_base64": "",
+    "ref_audio_mime": "audio/wav"
+  },
+  "sample_text": "Hola, esta es una lectura de prueba con la voz natural y cálida de David Báez en modo 100% local."
+}

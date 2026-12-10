@@ -1,0 +1,12 @@
+# Dependencias base del Servidor Local de Clonación Zero-Shot (Noiz AI Studio V3 Pro Offline)
+# Nota: PyTorch (CUDA o CPU) y f5-tts / coqui-tts son instalados por instalar_todo_offline.bat
+fastapi>=0.111.0
+uvicorn[standard]>=0.30.0
+pydantic>=2.7.0
+python-multipart>=0.0.9
+numpy>=1.24.0,<2.1.0
+scipy>=1.11.0
+soundfile>=0.12.1
+pydub>=0.25.1
+huggingface_hub>=0.23.0
+requests>=2.31.0

@@ -3,13 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Noiz AI Studio V3 Pro · Text-to-Speech, Voice Clone & 15,612+ Voces (dbaeztts)</title>
+  <title>Noiz AI Studio V3 Pro · 100% Local Offline TTS & Voice Cloning (dbaeztts)</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎙️</text></svg>" />
   <link rel="shortcut icon" href="./favicon.ico" />
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css?v=3.6" />
+  <link rel="stylesheet" href="./styles.css?v=3.7" />
 </head>
 <body>
   <div class="app-shell">
@@ -79,15 +76,28 @@
       </div>
 
       <div class="sidebar-footer">
-        <div class="firebase-status-card">
-          <div class="fb-row">
-            <span class="status-dot online"></span>
-            <span><strong>100% Autónomo</strong> · Sin Servidor</span>
+        <div class="firebase-status-card" id="localOfflineStatusCard">
+          <div class="fb-row" style="justify-content:space-between;">
+            <span style="display:inline-flex; align-items:center; gap:6px;">
+              <span id="localEngineStatusDot" class="status-dot online"></span>
+              <strong id="localEngineStatusTitle">100% Local Offline</strong>
+            </span>
+            <button type="button" id="btnRecheckLocalEngine" class="btn-ghost-sm" style="padding:1px 6px; font-size:0.68rem;" title="Comprobar conexión con http://127.0.0.1:7860/health">🔄</button>
           </div>
-          <div class="fb-sub">Motor Neuronal ONNX en Navegador + Firebase (dbaeztts)</div>
+          <div id="localEngineStatusSub" class="fb-sub">Verificando motor local en http://127.0.0.1:7860...</div>
+          <div style="margin-top:8px; display:flex; flex-direction:column; gap:5px; border-top:1px solid rgba(255,255,255,0.08); padding-top:7px;">
+            <label class="toggle-row" style="font-size:0.72rem;">
+              <input type="checkbox" id="chkStrictOfflineMode" checked />
+              <span>🔒 Modo 100% Offline (Sin Internet)</span>
+            </label>
+            <label class="toggle-row" style="font-size:0.72rem;">
+              <input type="checkbox" id="chkEnableFirebaseSync" />
+              <span>☁️ Sync Firebase (Opcional · Internet)</span>
+            </label>
+          </div>
         </div>
 
-        <div id="authContainer" class="auth-container">
+        <div id="authContainer" class="auth-container hidden">
           <button id="btnGoogleLogin" class="btn-google-auth">
             <svg width="16" height="16" viewBox="0 0 48 48">
               <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
@@ -98,7 +108,7 @@
             <span>Acceder con Google</span>
           </button>
           <div id="userProfileChip" class="user-profile-chip hidden">
-            <img id="userAvatarImg" src="" alt="Avatar" />
+            <img id="userAvatarImg" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='32' fill='%237c5cfc'/><text x='32' y='42' font-size='28' text-anchor='middle' fill='white'>🎙️</text></svg>" alt="Avatar" />
             <span id="userNameLabel">Usuario</span>
             <button id="btnLogout" class="btn-logout" title="Cerrar sesión">Salir</button>
           </div>
@@ -268,7 +278,7 @@
               <div class="speaker-block-card active-block" data-block-index="0">
                 <div class="speaker-block-header">
                   <div class="speaker-pill" id="btnChangeVoiceCard" title="Haz clic para cambiar la voz de este bloque">
-                    <img id="currentVoiceAvatar" src="https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=240&auto=format&fit=crop&q=80" alt="Voz" />
+                    <img id="currentVoiceAvatar" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='32' fill='%2323253a'/><text x='32' y='42' font-size='28' text-anchor='middle'>🕊️</text></svg>" alt="Voz" />
                     <div class="speaker-pill-info">
                       <div class="speaker-pill-top">
                         <strong id="currentVoiceName">Fray Agustín · Voz Serena y Templada</strong>
@@ -403,7 +413,7 @@
               <div class="inspector-section">
                 <label class="inspector-label">Voz Seleccionada</label>
                 <div class="inspector-voice-card" id="btnOpenModalMain">
-                  <img id="inspectorVoiceImg" src="https://noiz.ai/resource/img/tts/final_es_podcast_open.webp" alt="Voz" />
+                  <img id="inspectorVoiceImg" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='32' fill='%2323253a'/><text x='32' y='42' font-size='28' text-anchor='middle'>🕊️</text></svg>" alt="Voz" />
                   <div class="inspector-voice-meta">
                     <strong id="inspectorVoiceName">Bienvenida (Isabela)</strong>
                     <span id="inspectorVoiceTags">Español · Joven · Femenino</span>
@@ -444,13 +454,12 @@
               <div class="inspector-section">
                 <label class="inspector-label" for="engineModeSelect">Motor de Síntesis y Clonación</label>
                 <select id="engineModeSelect" class="studio-select">
-                  <option value="auto-clone" selected>🧬 Clonación Real Zero-Shot IA (Timbre Idéntico · Chatterbox ES)</option>
-                  <option value="zeroshot-cloud">🎯 Solo Clonación Real Zero-Shot IA (Sin respaldo Piper)</option>
-                  <option value="custom-zeroshot">⚡ Motor Zero-Shot Propio (F5-TTS / XTTS / Gradio)</option>
-                  <option value="noiz-cloud">☁️ Noiz.ai Cloud API v3 (Clon Real con API Key)</option>
-                  <option value="browser-onnx">🧠 Modo Offline Sin Internet (Piper ONNX · No clona timbre)</option>
-                  <option value="browser-instant">🗣️ Voz Instantánea del Navegador (Edge Natural / Windows)</option>
-                  <option value="local-proxy">💻 Servidor Node Local Opcional (puerto 3000)</option>
+                  <option value="local-offline" selected>🖥️ Motor Local Offline (127.0.0.1:7860 F5-TTS/XTTS + Respaldo Piper Local)</option>
+                  <option value="browser-onnx">🧠 Solo Piper ONNX Local en Navegador (./modelos_locales/piper/)</option>
+                  <option value="browser-instant">🗣️ Voz Instantánea del Navegador (Windows / Edge Natural)</option>
+                  <option value="custom-zeroshot">⚡ Motor Zero-Shot Propio (URL Personalizada en Ajustes)</option>
+                  <option value="noiz-cloud">☁️ Noiz.ai Cloud API v3 (Requiere Internet + API Key)</option>
+                  <option value="auto-clone">🌐 Híbrido con Nube (Local → Noiz API → Spaces Públicos)</option>
                 </select>
               </div>
 
@@ -1099,6 +1108,6 @@
   <!-- Toast Notification -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=3.6"></script>
+  <script type="module" src="./app.js?v=3.7"></script>
 </body>
 </html>

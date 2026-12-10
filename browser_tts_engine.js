@@ -1,14 +1,15 @@
 // ============================================================================
-// 100% INDEPENDENT BROWSER NEURAL TTS ENGINE (PIPER ONNX WASM + WEB AUDIO DSP)
-// Runs completely inside the browser on https://tts.laantillana.com (IIS / Static)
-// Zero Node.js server required, zero external backend required!
+// 100% LOCAL / OFFLINE BROWSER NEURAL TTS ENGINE (PIPER ONNX WASM + WEB AUDIO DSP)
+// Uses bundled ./vendor/ WASM/JS + local ./modelos_locales/piper/ models first!
+// Zero external CDN or internet required once installed!
 // ============================================================================
 
+const LOCAL_PIPER_DIR = "./modelos_locales/piper";
 const HF_PIPER_BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/main";
-const ORT_WASM_BASE = "https://cdnjs.cloudflare.com/ajax/libs/onnxruntime-web/1.18.0/";
-const PIPER_PHONEMIZE_BASE = "https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize";
-const PIPER_JS_URL = "https://cdn.jsdelivr.net/npm/@diffusionstudio/vits-web@1.0.3/dist/piper-DeOu3H9E.js";
-const ORT_ESM_URL = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.18.0/+esm";
+const ORT_WASM_BASE = "./vendor/";
+const PIPER_PHONEMIZE_BASE = "./vendor/piper_phonemize";
+const PIPER_JS_URL = "./vendor/piper_phonemize.mjs";
+const ORT_ESM_URL = "./vendor/ort.min.mjs";
 
 const MODEL_CACHE_NAME = "noiz-piper-onnx-cache-v1";
 const AUDIO_DB_NAME = "NoizStudioAudioDB";
@@ -318,29 +319,107 @@ async function storeInCache(url, arrayBuffer) {
   }
 }
 
-export async function getCachedModelIds() {
-  const result = new Set();
-  if (!("caches" in window)) return [];
+async function fetchModelAssetOfflineFirst(modelId, ext, remotePath, { allowRemote = false, onProgress = null } = {}) {
+  const localUrl = `${LOCAL_PIPER_DIR}/${modelId}${ext}`;
+  const remoteUrl = `${HF_PIPER_BASE}/${remotePath}${ext === ".onnx.json" ? ".json" : ""}`;
+
+  // 1. Check Cache API first (both local and remote cache keys)
+  if ("caches" in window) {
+    try {
+      const cache = await caches.open(MODEL_CACHE_NAME);
+      const cached = (await cache.match(localUrl)) || (await cache.match(remoteUrl));
+      if (cached) {
+        if (onProgress) onProgress({ percent: 100, cached: true, loadedMB: 0, totalMB: 0 });
+        return await cached.arrayBuffer();
+      }
+    } catch (_) {}
+  }
+
+  // 2. Try local disk folder ./modelos_locales/piper/ FIRST (100% offline!)
   try {
-    const cache = await caches.open(MODEL_CACHE_NAME);
-    const keys = await cache.keys();
-    for (const [modelId, meta] of Object.entries(PIPER_MODELS)) {
-      const targetUrl = `${HF_PIPER_BASE}/${meta.path}`;
-      if (keys.some(req => req.url === targetUrl)) {
-        result.add(modelId);
+    const localResp = await fetch(localUrl, { cache: "no-store" });
+    if (localResp.ok) {
+      const ct = (localResp.headers.get("content-type") || "").toLowerCase();
+      // Guard against SPA/404 HTML fallback pages
+      if (!ct.includes("text/html")) {
+        const buf = await readResponseWithProgress(localResp, onProgress);
+        if (buf && buf.byteLength > 256) {
+          await storeInCache(localUrl, buf);
+          return buf;
+        }
       }
     }
   } catch (_) {}
+
+  // 3. Only hit remote HuggingFace if user explicitly disabled strict offline mode
+  if (!allowRemote) {
+    throw new Error(
+      `Modelo local "${modelId}${ext}" no encontrado en ./modelos_locales/piper/. Ejecuta instalar_todo_offline.bat una sola vez para descargar los modelos a tu PC (o desactiva "Modo 100% Offline Estricto").`
+    );
+  }
+
+  return await fetchWithCache(remoteUrl, onProgress);
+}
+
+async function readResponseWithProgress(response, onProgress) {
+  const total = parseInt(response.headers.get("content-length") || "0", 10);
+  const reader = response.body ? response.body.getReader() : null;
+  if (!reader) {
+    return await response.arrayBuffer();
+  }
+  const chunks = [];
+  let loaded = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.length;
+    if (onProgress) {
+      const percent = total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : 50;
+      onProgress({
+        percent,
+        cached: false,
+        loadedMB: (loaded / (1024 * 1024)).toFixed(1),
+        totalMB: total > 0 ? (total / (1024 * 1024)).toFixed(1) : "?"
+      });
+    }
+  }
+  const blob = new Blob(chunks);
+  const arrayBuffer = await blob.arrayBuffer();
+  if (onProgress) {
+    onProgress({
+      percent: 100,
+      cached: false,
+      loadedMB: (loaded / (1024 * 1024)).toFixed(1),
+      totalMB: (loaded / (1024 * 1024)).toFixed(1)
+    });
+  }
+  return arrayBuffer;
+}
+
+export async function getCachedModelIds() {
+  const result = new Set();
+  if ("caches" in window) {
+    try {
+      const cache = await caches.open(MODEL_CACHE_NAME);
+      const keys = await cache.keys();
+      for (const [modelId, meta] of Object.entries(PIPER_MODELS)) {
+        const localUrlSuffix = `/modelos_locales/piper/${modelId}.onnx`;
+        const remoteUrl = `${HF_PIPER_BASE}/${meta.path}`;
+        if (keys.some(req => req.url === remoteUrl || req.url.endsWith(localUrlSuffix))) {
+          result.add(modelId);
+        }
+      }
+    } catch (_) {}
+  }
   return Array.from(result);
 }
 
-export async function prefetchModel(modelId, onProgress) {
+export async function prefetchModel(modelId, onProgress, allowRemote = true) {
   const meta = PIPER_MODELS[modelId];
   if (!meta) throw new Error(`Modelo desconocido: ${modelId}`);
-  const onnxUrl = `${HF_PIPER_BASE}/${meta.path}`;
-  const jsonUrl = `${HF_PIPER_BASE}/${meta.path}.json`;
-  await fetchWithCache(jsonUrl);
-  await fetchWithCache(onnxUrl, onProgress);
+  await fetchModelAssetOfflineFirst(modelId, ".onnx.json", meta.path, { allowRemote });
+  await fetchModelAssetOfflineFirst(modelId, ".onnx", meta.path, { allowRemote, onProgress });
   return true;
 }
 
@@ -361,19 +440,17 @@ async function ensureRuntimeLoaded() {
   }
 }
 
-async function getOrCreateSession(modelId, onProgress) {
+async function getOrCreateSession(modelId, onProgress, allowRemote = false) {
   if (loadedSessions.has(modelId)) {
     return loadedSessions.get(modelId);
   }
 
   await ensureRuntimeLoaded();
-  const meta = PIPER_MODELS[modelId] || PIPER_MODELS["es_ES-sharvard-medium"];
-  const onnxUrl = `${HF_PIPER_BASE}/${meta.path}`;
-  const jsonUrl = `${HF_PIPER_BASE}/${meta.path}.json`;
+  const meta = PIPER_MODELS[modelId] || PIPER_MODELS["es_ES-davefx-medium"];
 
   const [configBuf, onnxBuf] = await Promise.all([
-    fetchWithCache(jsonUrl),
-    fetchWithCache(onnxUrl, onProgress)
+    fetchModelAssetOfflineFirst(meta.id, ".onnx.json", meta.path, { allowRemote }),
+    fetchModelAssetOfflineFirst(meta.id, ".onnx", meta.path, { allowRemote, onProgress })
   ]);
 
   const config = JSON.parse(new TextDecoder().decode(configBuf));
@@ -436,13 +513,14 @@ export async function synthesizeInBrowser({
   sentencePauseSec = null,
   paragraphPauseSec = null,
   cleanFallback = false,
+  allowRemoteDownload = false,
   onProgress
 }) {
   const cleanText = preprocessExpressiveText(text);
   if (!cleanText) throw new Error("El texto está vacío.");
 
   const spec = resolvePiperVoiceSpec(voice);
-  const { session, config } = await getOrCreateSession(spec.modelId, onProgress);
+  const { session, config } = await getOrCreateSession(spec.modelId, onProgress, allowRemoteDownload);
 
   const sampleRate = config.audio.sample_rate || 22050;
   const isBiblical =

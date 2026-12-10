@@ -12,7 +12,9 @@
 //  6. IndexedDB Reference Audio Vault + Export/Import Voice Profile JSON
 // ============================================================================
 
-import { audioBufferToWavBlob } from "./browser_tts_engine.js?v=3.6";
+import { audioBufferToWavBlob } from "./browser_tts_engine.js?v=3.7";
+
+export const DEFAULT_LOCAL_PYTHON_URL = "http://127.0.0.1:7860";
 
 const REF_DB_NAME = "NoizStudioVoiceVaultDB";
 const REF_STORE_NAME = "reference_audios";
@@ -44,6 +46,135 @@ const ZERO_SHOT_CLOUD_SPACES = [
     maxCharsPerCall: 265
   }
 ];
+
+// ============================================================================
+// 0. LOCAL PYTHON ZERO-SHOT SERVER CLIENT (http://127.0.0.1:7860 · 100% OFFLINE)
+// Endpoints: GET /health, POST /clone_synthesize, POST /save_voice_disk, GET /list_voices_disk
+// ============================================================================
+export async function checkLocalOfflineEngineHealth(baseUrl = DEFAULT_LOCAL_PYTHON_URL) {
+  const cleanBase = String(baseUrl || DEFAULT_LOCAL_PYTHON_URL).trim().replace(/\/$/, "");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2200);
+  try {
+    const res = await fetch(`${cleanBase}/health`, {
+      method: "GET",
+      cache: "no-store",
+      signal: controller.signal
+    });
+    if (!res.ok) return { online: false };
+    const data = await res.json();
+    return {
+      online: data && data.status === "online",
+      baseUrl: cleanBase,
+      ...data
+    };
+  } catch (_) {
+    return { online: false, baseUrl: cleanBase };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function synthesizeWithLocalPythonServer({
+  baseUrl = DEFAULT_LOCAL_PYTHON_URL,
+  refAudioBlob,
+  refText = "",
+  targetText,
+  speed = 0.91,
+  language = "es",
+  pausePeriodSec = 0.45,
+  pauseParagraphSec = 0.85
+}) {
+  if (!refAudioBlob) {
+    throw new Error("No hay audio de referencia para clonar en el motor local.");
+  }
+  const cleanBase = String(baseUrl || DEFAULT_LOCAL_PYTHON_URL).trim().replace(/\/$/, "");
+  const norm = await normalizeAudioToCleanWav(refAudioBlob, MAX_REF_SECONDS);
+  const refAudioBase64 = await blobToBase64(norm.wavBlob);
+
+  const res = await fetch(`${cleanBase}/clone_synthesize`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ref_audio_base64: refAudioBase64,
+      ref_text: refText || "",
+      target_text: targetText,
+      speed: Number(speed) || 0.91,
+      language: (language || "es").slice(0, 2),
+      pause_period_sec: Number(pausePeriodSec) || 0.45,
+      pause_paragraph_sec: Number(pauseParagraphSec) || 0.85
+    })
+  });
+
+  if (!res.ok) {
+    let errDetail = `HTTP ${res.status}`;
+    try {
+      const errJson = await res.json();
+      if (errJson && errJson.detail) errDetail = errJson.detail;
+    } catch (_) {}
+    throw new Error(`Motor Local (${cleanBase}): ${errDetail}`);
+  }
+
+  const blob = await res.blob();
+  const engineUsed = res.headers.get("X-Engine-Used") || "F5-TTS / XTTS Local";
+  const deviceUsed = res.headers.get("X-Device-Used") || "LOCAL";
+
+  return {
+    blob,
+    ext: "wav",
+    engineLabel: `Motor Local Offline (${engineUsed} · ${deviceUsed})`,
+    mode: "active"
+  };
+}
+
+export async function saveVoiceToLocalDisk({ baseUrl = DEFAULT_LOCAL_PYTHON_URL, profile, refAudioBlob = null }) {
+  const cleanBase = String(baseUrl || DEFAULT_LOCAL_PYTHON_URL).trim().replace(/\/$/, "");
+  let refAudioBase64 = "";
+  if (refAudioBlob) {
+    try {
+      const norm = await normalizeAudioToCleanWav(refAudioBlob, MAX_REF_SECONDS);
+      refAudioBase64 = await blobToBase64(norm.wavBlob);
+    } catch (_) {
+      refAudioBase64 = await blobToBase64(refAudioBlob);
+    }
+  }
+  const res = await fetch(`${cleanBase}/save_voice_disk`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      profile,
+      ref_audio_base64: refAudioBase64 || null
+    })
+  });
+  if (!res.ok) throw new Error(`Error guardando voz en disco (HTTP ${res.status})`);
+  return await res.json();
+}
+
+export async function listVoicesFromLocalDisk(baseUrl = DEFAULT_LOCAL_PYTHON_URL) {
+  const cleanBase = String(baseUrl || DEFAULT_LOCAL_PYTHON_URL).trim().replace(/\/$/, "");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const res = await fetch(`${cleanBase}/list_voices_disk`, { cache: "no-store", signal: controller.signal });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data.voices) ? data.voices : [];
+  } catch (_) {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function deleteVoiceFromLocalDisk(baseUrl = DEFAULT_LOCAL_PYTHON_URL, voiceId) {
+  const cleanBase = String(baseUrl || DEFAULT_LOCAL_PYTHON_URL).trim().replace(/\/$/, "");
+  try {
+    await fetch(`${cleanBase}/delete_voice_disk/${encodeURIComponent(voiceId)}`, { method: "DELETE" });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
 
 // ============================================================================
 // 1. INDEXEDDB REFERENCE AUDIO VAULT (FOR "MI VOZ" & ATTACHED REFERENCE AUDIOS)

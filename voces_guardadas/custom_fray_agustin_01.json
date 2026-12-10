@@ -1,0 +1,36 @@
+{
+  "schema_version": "dbaeztts-voice-v1",
+  "id": "custom_fray_agustin_01",
+  "name": "Fray Agustín · Voz Serena y Templada",
+  "category": "Mayor / Anciano",
+  "gender": "Masculino",
+  "accent": "es-ES",
+  "description": "Voz masculina madura y serena con temple, dicción pausada y resonancia cálida. Ideal para el Libro de los Proverbios y audiolibros.",
+  "tags": ["Calmado", "Sereno", "Con temple", "Narrativo", "Bíblico"],
+  "engine_config": {
+    "preferred_engine": "local-offline",
+    "base_neural_voice": "es-ES-AlvaroNeural",
+    "piper_model_id": "es_ES-davefx-medium",
+    "noiz_voice_id": "",
+    "speed": 0.91,
+    "pitch_hz": 0,
+    "emotion": "Serena",
+    "emotion_intensity": 0.55,
+    "pause_period_sec": 0.45,
+    "pause_paragraph_sec": 0.85
+  },
+  "dsp_eq": {
+    "preset_name": "Cabina Cálida Estudio",
+    "low_shelf_hz": 180,
+    "low_shelf_db": 2.5,
+    "presence_hz": 2800,
+    "presence_db": 1.5,
+    "lowpass_hz": 8500
+  },
+  "cloning_reference": {
+    "ref_text": "Las cosas de mañana en adelante, y las de ayer para atrás, las harás hoy, las has hecho hoy. ¿Qué importancia tiene que alguien no lo entienda? Que se alegre también así, y que aunque no encuentre la respuesta, prefiera encontrarte a ti a encontrar la respuesta sin encontrarte a ti. No hablaré de mi primera infancia, ¿para qué?, si de ella no queda ni rastro en mi memoria. Pero sí hablaré de mi niñez, pues aun siendo niño, experimenté miserias y engaños, ya que se me proponía como norma de buen vivir obedecer a mis preceptores, que me amonestaban para lograr sobresalir en el arte de la palabra y alcanzar así renombre mundano. Si era perezoso en aprender me pegaban, pero di por fortuna con hombres que creían en Dios. De ellos aprendí que tú, Señor, eres grande, y que aunque no te veamos, nos escuchas y vienes en nuestra ayuda.",
+    "ref_audio_base64": "",
+    "ref_audio_mime": "audio/wav"
+  },
+  "sample_text": "Proverbios, capítulo uno. La sabiduría clama en las calles, alza su voz en las plazas; escucha con calma y hallarás paz para tu alma."
+}
